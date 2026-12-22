@@ -89,7 +89,7 @@ bash tools/build_wasm.sh
 只想更新脚本时加 `--skip-media`。脚本会重建 `testdata/lsb` 和 `testdata/txt`。
 
 > [!NOTE]
-> Cinema（`.lcm`）特效的转换器尚未纳入仓库，缺少时这类特效不显示。
+> Cinema（`.lcm`）只支持 `LiveCinema112`，其他版本的文件会跳过并打印原因。
 > 目前只用一款游戏验证过，其他 LiveMaker 游戏可能遇到未实现的命令。
 
 ## 🧪 测试
@@ -106,7 +106,8 @@ cargo test --release
 - [x] `Wait` 语义对齐、`Terminate` 与退出图
 - [x] 左键、右键与长按
 - [x] 游戏数据一键导出
-- [ ] Cinema（`.lcm`）转换器
+- [x] Cinema（`.lcm`）转换器（`LiveCinema112`）
+- [ ] 其他版本的 `.lcm`
 - [ ] 统一事件队列与键盘事件
 - [ ] 指针悬停、回想翻页菜单
 - [ ] 按对象树的通用渲染，减少网页端特例

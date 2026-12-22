@@ -124,11 +124,7 @@ def lpm_index() -> None:
 def export_media(game: Path) -> None:
     env = dict(os.environ, LM_GAME=str(game))
     run(sys.executable, "tools/export_assets.py", "--all", "--audio", env=env)
-    converter = ROOT / "tools/export_lcm.py"
-    if converter.exists():
-        run(sys.executable, str(converter), env=env)
-    else:
-        print("警告: 没有 tools/export_lcm.py，Cinema(.lcm) 特效不会显示")
+    run(sys.executable, "tools/export_lcm.py", env=env)
     run(sys.executable, "tools/build_manifest.py")
 
 
