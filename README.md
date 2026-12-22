@@ -92,6 +92,14 @@ bash tools/build_wasm.sh
 > Cinema（`.lcm`）只支持 `LiveCinema112`，其他版本的文件会跳过并打印原因。
 > 目前只用一款游戏验证过，其他 LiveMaker 游戏可能遇到未实现的命令。
 
+### 排查缺失资源
+
+```bash
+python3 tools/assets.py check "/路径/游戏.exe" --log 网页日志.txt   # 列出缺失项
+python3 tools/assets.py find  "/路径/游戏.exe" 关键字                # 在归档里搜索
+python3 tools/assets.py dump  "/路径/游戏.exe" 关键字                # 原样导出到 raw_dump/
+```
+
 ## 🧪 测试
 
 ```bash

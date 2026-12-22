@@ -14,7 +14,7 @@ The following parts of this project are generated from, or depend on, pylivemake
                         livemaker/lsb/core.py)
   - src/prop_table.rs  (property names, derived from PropertyType in livemaker/lsb/core.py)
   - tools/gen_func_table.py
-  - tools/export_assets.py and tools/extract_txt.py (import pylivemaker at run time; temporary,
+  - the data preparation tools under tools/ (import pylivemaker at run time; temporary,
                         planned to be replaced by native unpacking)
 The LSB format and VM semantics were implemented with pylivemaker as a reference.
 
