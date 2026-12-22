@@ -133,11 +133,12 @@ async function loadData(){
   try{ assets = aliasMap(await (await fetch('./assets/manifest.json')).json()); log(`媒体资源索引: ${Object.keys(assets).length} 条`); }catch(e){ log('未找到 assets/manifest.json'); }
   const man = await (await fetch('./testdata/lsb_manifest.json')).json();
   vm.set_host_var_candidates(await (await fetch('./testdata/host_vars.hex')).text());
+  // 启动页/退出页来自游戏的 .lpb（tools/prepare.py 写入）；旧数据没有该文件时用默认值。
+  const game=await fetch('./testdata/game.json').then(r=>r.ok?r.json():null).catch(()=>null)||{init:'0034_START.lsb',exit:'0055_■終了時.lsb'};
   for(const e of man){ const p=hex(e.path_cp932_hex), b=hex(e.basename_cp932_hex);
     vm.add_page(p,b,new Uint8Array(await (await fetch(`./testdata/lsb/${e.extracted_filename}`)).arrayBuffer()));
-    if(e.extracted_filename==='0034_START.lsb') entryPath=p;
-    // live.lpb 的 exit_lsb = ノベルシステム\■終了時.lsb（本游戏实测）。
-    if(e.extracted_filename==='0055_■終了時.lsb') exitPath=p; }
+    if(e.extracted_filename===game.init) entryPath=p;
+    if(e.extracted_filename===game.exit) exitPath=p; }
   log(`已挂载 ${man.length} 个 LSB 页面。`);
   try{ const ti=await (await fetch('./assets/data/txt.index.json')).json(); const tb=new Uint8Array(await (await fetch('./assets/data/'+ti.blob)).arrayBuffer()); let n=0;
     for(const e of ti.entries){ if(e.status!=='ok'||!e.path_cp932_hex) continue; vm.add_tsv(hex(e.path_cp932_hex),tb.subarray(e.offset,e.offset+e.bytes)); n++; }

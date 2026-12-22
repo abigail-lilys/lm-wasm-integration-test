@@ -76,15 +76,21 @@ python3 -m http.server 8080  # 打开 http://127.0.0.1:8080
 ### 游戏数据
 
 > [!IMPORTANT]
-> 本仓库**不包含任何游戏内容**。你需要拥有游戏本体，并在本地生成数据。
+> 本仓库**不包含任何游戏内容**。你需要拥有游戏本体，在本地生成数据。
 
-| 目录 | 内容 | 生成方式 |
-|---|---|---|
-| `assets/` | 图片、音频 | `tools/export_assets.py`、`tools/build_manifest.py` |
-| `testdata/txt/` | 文本数据表 | `tools/extract_txt.py` |
-| `testdata/lsb/`、清单、宿主变量 | 脚本 | ⚠️ 暂无一键脚本 |
+```bash
+pip install pylivemaker pillow
+pkg install ffmpeg                       # 音频转码
+python3 tools/prepare.py "/路径/到/游戏目录"   # 也可以直接给 .exe
+bash tools/build_wasm.sh
+```
 
-导出工具依赖 [pylivemaker](https://github.com/pmrowla/pylivemaker)，游戏路径目前写在脚本里，使用前请改成自己的。
+一条命令导出脚本、数据表、菜单定义、图片和音频，并从游戏的 `.lpb` 读取启动页与退出页。
+只想更新脚本时加 `--skip-media`。脚本会重建 `testdata/lsb` 和 `testdata/txt`。
+
+> [!NOTE]
+> Cinema（`.lcm`）特效的转换器尚未纳入仓库，缺少时这类特效不显示。
+> 目前只用一款游戏验证过，其他 LiveMaker 游戏可能遇到未实现的命令。
 
 ## 🧪 测试
 
@@ -99,7 +105,8 @@ cargo test --release
 - [x] 标题菜单、读档界面、设置与回想界面
 - [x] `Wait` 语义对齐、`Terminate` 与退出图
 - [x] 左键、右键与长按
-- [ ] 游戏数据一键导出
+- [x] 游戏数据一键导出
+- [ ] Cinema（`.lcm`）转换器
 - [ ] 统一事件队列与键盘事件
 - [ ] 指针悬停、回想翻页菜单
 - [ ] 按对象树的通用渲染，减少网页端特例

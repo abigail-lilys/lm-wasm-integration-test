@@ -16,7 +16,7 @@ import functools
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import galx
 
-EXE_PATH = "/storage/emulated/0/0loli/Fairyland Hunter Legend/妖精ハンター伝説.exe"
+EXE_PATH = os.environ.get("LM_GAME", "")  # 由 tools/prepare.py 传入
 ASSETS_DIR = Path("assets")
 MANIFEST_PATH = ASSETS_DIR / "manifest.json"
 V1_MANIFEST_PATH = ASSETS_DIR / "manifest.v1.json"
