@@ -24,10 +24,9 @@ Images, audio and data files extracted from a game (under assets/, testdata/txt 
 assets/data) are the property of their respective rights holders. They are generated locally
 from a copy of the game that the user owns and are excluded from version control.
 
-testdata/lsb is different: it currently holds 118 LSB script files extracted from the game and
-tracked in git as test fixtures. They are the property of their respective rights holders and
-are NOT covered by this project's license. Do not publish this repository (including its
-history) without deciding what to do with them.
+testdata/lsb (LSB script files extracted from the game, used as test fixtures) is likewise the
+property of its rights holders. It is excluded from version control and is NOT covered by this
+project's license.
 
 Rust dependencies
 -----------------
