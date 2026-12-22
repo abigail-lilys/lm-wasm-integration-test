@@ -110,7 +110,7 @@ cargo test --release
 ## 🙏 致谢
 
 - [**pylivemaker**](https://github.com/pmrowla/pylivemaker)：LSB 格式与语义的重要参考。
-- [**CrySirror**]（https://github.com/xmoezzz/CrySirror）：LiveMaker 运行时行为的对照实现。
+- [**CrySirror**](https://github.com/xmoezzz/CrySirror)：LiveMaker 运行时行为的对照实现。
 
 ## 📄 许可
 
