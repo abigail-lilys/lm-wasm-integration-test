@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>LiveMaker Web Player</title>
+<style>
+:root{--bg:#0d1117;--panel:rgba(0,0,0,.72);--acc:#3b82f6;--dim:#9ca3af}
+*{box-sizing:border-box;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+body{margin:0;background:var(--bg);color:#f3f4f6;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+header{width:100%;max-width:800px;padding:8px 12px;display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+#stage{width:100%;max-width:1000px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between}
+#game{order:0;flex:0 0 100%;position:relative;aspect-ratio:4/3;background:#000;overflow:hidden;container-type:inline-size}
+#bg-img,#cv{position:absolute;inset:0;width:100%;height:100%}
+#bg-img{object-fit:contain;opacity:0;transition:opacity .3s}
+#cv{display:none;image-rendering:pixelated;pointer-events:none}
+#dlg{position:absolute;left:2%;right:2%;bottom:2%;max-height:30%;min-height:14%;overflow:hidden;z-index:10;display:none;padding:1.2cqw 2cqw;background:var(--panel);border:.3cqw solid rgba(255,255,255,.85);border-radius:1cqw;color:#fff}
+#sp{font-size:3cqw;color:#7dd3fc;font-weight:700;line-height:1.3;min-height:0}
+#tx{font-size:3.2cqw;line-height:1.35;white-space:pre-wrap}
+#nx{position:absolute;right:1.5cqw;bottom:.5cqw;font-size:3cqw;color:#fff;animation:b .9s infinite alternate}
+@keyframes b{from{opacity:.2}to{opacity:1}}
+#title{position:absolute;inset:0;z-index:15;display:none}
+#act{position:absolute;inset:0;z-index:20;background:rgba(0,0,0,.45);display:none;justify-content:center;align-items:center}
+#act .card{max-height:90%;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#actx{position:absolute;right:2%;top:2%;z-index:25;padding:6px 12px;font-size:14px;color:#fff;background:rgba(160,40,40,.85);border:1px solid rgba(255,255,255,.6);border-radius:8px}
+#actb button{display:block;width:100%;margin:6px 0;padding:10px;font-size:15px;color:#fff;background:#2b3a67;border:1px solid #6b7bb0;border-radius:8px}
+#title button{position:absolute;width:23%;height:9%;transform:translate(-50%,-50%);background:rgba(20,40,90,.55);border:.3cqw solid rgba(255,255,255,.7);border-radius:1.5cqw;color:#fff;font-size:3.1cqw;font-weight:700}
+#title button:active{background:var(--acc)}
+#im{position:absolute;inset:0;z-index:20;background:rgba(0,0,0,.5);display:none;justify-content:center;align-items:flex-start;padding-top:8%}
+.card{background:#1e2433;border:1px solid #374151;padding:12px 16px;border-radius:10px;width:80%;max-width:340px;text-align:center}
+.card input{width:100%;padding:8px;font-size:16px;background:#111827;color:#fff;border:1px solid #4b5563;border-radius:6px;margin:8px 0;user-select:text;-webkit-user-select:text}
+.btn{background:var(--acc);color:#fff;border:0;padding:8px 16px;border-radius:6px;font-size:14px}
+.btn2{background:#374151}
+#pad{order:1;flex:0 0 46%;max-width:210px;aspect-ratio:1;margin:6px 2%;position:relative;border-radius:50%;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.15);touch-action:none}
+#pad i{position:absolute;color:#ccc;font-style:normal;font-size:22px;pointer-events:none}
+#btns{order:2;flex:0 0 46%;max-width:210px;aspect-ratio:1;margin:6px 2%;position:relative}
+.ab{position:absolute;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(59,130,246,.35);color:#fff;font-weight:700;touch-action:none}
+.ab:active,.ab.on{background:var(--acc)}
+#A{width:58%;height:58%;right:0;bottom:6%;font-size:26px}
+#B{width:42%;height:42%;left:0;top:6%;font-size:20px;background:rgba(255,255,255,.12)}
+@media (orientation:landscape) and (max-height:560px){
+ #stage{flex-wrap:nowrap}#game{order:1;flex:1 1 auto;max-width:calc((100vh - 16px)*1.3333)}
+ #pad{order:0;flex:0 0 24vh;max-width:none}#btns{order:2;flex:0 0 24vh;max-width:none}}
+.bar{width:100%;max-width:800px;margin-top:8px;display:flex;gap:8px;align-items:center;padding:0 8px;font-size:13px;color:#bbb}
+#log{width:100%;max-width:800px;margin:8px 0 20px;padding:8px 12px;background:rgba(0,0,0,.4);border-radius:6px;font:11px monospace;color:var(--dim);max-height:110px;overflow-y:auto;white-space:pre-wrap;user-select:text}
+</style></head><body>
+<header><div id="st">引擎状态: 等待启动</div><div id="pos">-</div></header>
+<div id="stage">
+ <div id="game">
+  <img id="bg-img" alt="" /><canvas id="cv" width="800" height="600"></canvas>
+  <div id="title"></div>
+  <div id="im"><div class="card"><div>请输入主角名字</div><input id="inp" type="text" maxlength="8" value="ランドル" /><button class="btn" onclick="submitName()">确定</button></div></div>
+  <div id="act"><button id="actx" onclick="cancelMenu()">退出 ✕</button><div class="card"><div>请选择</div><div id="actb"></div></div></div>
+  <div id="dlg" onclick="confirmKey()"><div id="sp"></div><div id="tx"></div><div id="nx">▼</div></div>
+ </div>
+ <div id="pad"><i style="left:50%;top:6%;transform:translateX(-50%)">▲</i><i style="left:50%;bottom:6%;transform:translateX(-50%)">▼</i><i style="left:7%;top:50%;transform:translateY(-50%)">◀</i><i style="right:7%;top:50%;transform:translateY(-50%)">▶</i></div>
+ <div id="btns"><button id="B" class="ab">B</button><button id="A" class="ab">A</button></div>
+</div>
+<audio id="snd"></audio>
+<div class="bar"><button id="go" class="btn" onclick="startPlay()">▶ 启动游戏</button>
+ <label><input type="checkbox" id="auto" /> 自动推进</label>
+ <button class="btn btn2" onclick="copyLogs()">复制日志</button><button class="btn btn2" onclick="copyMissing()">复制缺失资源</button><button class="btn btn2" onclick="dumpScene()">场景快照</button><button class="btn btn2" onclick="dumpVars()">变量快照</button><button class="btn btn2" onclick="openMenuKey()">菜单(M)</button><button class="btn btn2" onclick="debugMenu()">允许菜单(调试)</button><button class="btn btn2" onclick="cancelMenu()">取消菜单(右键)</button><span id="cs"></span></div>
+<div id="log">准备就绪。</div>
+<script type="module">
+const V=Date.now();   // 防缓存：每次加载都取最新的 pkg
+const M=await import('./pkg/lm_wasm_probe.js?v='+V);
+const init=()=>M.default({module_or_path:'./pkg/lm_wasm_probe_bg.wasm?v='+V}), LmVm=M.LmVm;
+const $ = id => document.getElementById(id);
+let exitPath=null; let vm, entryPath, assets = {}, frames = {}, frameFiles = {}, frameDelays = {}, imageSizes = {}, status = 'unloaded', busy = false;
+let sessionActive = false, lastClockTs = null, lastWaitPumpTs = 0;
+let lastTimerFires = 0, lastTimerLog = 0;
+let lastMenuItems = [];   // VM 当前 need_choice 的菜单项
+// NMENU-BEGIN  原版菜单控件的布局（纯函数，可在 node 里测）   // nmenu-multi-v1
+const NM_ROW=24, NM_MAX=6;   // 多项菜单每行高度（字号20+行距4，推测）；超过 NM_MAX 项仍走 #act 面板
+function nmLayout(items, xs, ys){
+  if(!items||items.length<1||items.length>NM_MAX) return null;
+  const cw=ch=>{ const c=ch.codePointAt(0); return (c<0x80||(c>=0xFF61&&c<=0xFF9F))?10:20; };
+  const tw=t=>[...t].reduce((a,ch)=>a+cw(ch),0);
+  const w=Math.max(...items.map(tw))+12, h=39+(items.length-1)*NM_ROW;   // 单项 39 = 实测（「閉じる」框 72x39）
+  const ax=v=>v==='L'?0:v==='C'?(800-w)/2:v==='R'?800-w:(/^-?\d+$/.test(v)?Number(v)+4:null);
+  const ay=v=>v==='T'?0:v==='C'?(600-h)/2:v==='B'?600-h:(/^-?\d+$/.test(v)?Number(v)+7:null);
+  const x=ax(String(xs)), y=ay(String(ys)); if(x==null||y==null) return null;
+  if(x<0||y<0||x+w>800||y+h>600) return null;   // 放不下就回退到 #act 面板
+  return {items, rect:{x,y,w,h}};
+}
+// NMENU-END
+let nativeMenu=null; const NM_OFF=new URLSearchParams(location.search).get('nativemenu')==='0';   // nativemenu-v1
+function nativeMenuFor(it){ if(NM_OFF||!vm) return null; let xs,ys;
+  try{ xs=JSON.parse(vm.session_var('__selstrx')); ys=JSON.parse(vm.session_var('__selstry')); }catch(e){ return null; }
+  return nmLayout(it,xs,ys); }
+function drawNativeMenu(ctx){ const m=nativeMenu; if(!m) return; const {x,y,w,h}=m.rect;
+  const P='グラフィック\\インターフェース\\コマンド枠\\', g=n=>img(P+n+'.gal');
+  const tl=g('左上'),t=g('上'),tr=g('右上'),l=g('左'),bg=g('背景'),r=g('右'),bl=g('左下'),b=g('下'),br=g('右下');
+  if(tl&&t&&tr&&l&&bg&&r&&bl&&b&&br){ const cl=tl.naturalWidth, ct=tl.naturalHeight, cr=tr.naturalWidth, cb=bl.naturalHeight;
+    ctx.drawImage(bg,x+cl,y+ct,w-cl-cr,h-ct-cb);
+    ctx.drawImage(t,x+cl,y,w-cl-cr,t.naturalHeight); ctx.drawImage(b,x+cl,y+h-b.naturalHeight,w-cl-cr,b.naturalHeight);
+    ctx.drawImage(l,x,y+ct,l.naturalWidth,h-ct-cb); ctx.drawImage(r,x+w-r.naturalWidth,y+ct,r.naturalWidth,h-ct-cb);
+    ctx.drawImage(tl,x,y); ctx.drawImage(tr,x+w-cr,y); ctx.drawImage(bl,x,y+h-cb); ctx.drawImage(br,x+w-br.naturalWidth,y+h-br.naturalHeight);
+  } else { ctx.fillStyle='rgba(20,30,70,.85)'; ctx.fillRect(x,y,w,h); ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.strokeRect(x+1,y+1,w-2,h-2); }
+  ctx.save(); ctx.font='20px "ＭＳ Ｐゴシック","MS PGothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.fillStyle='#fff'; ctx.textBaseline='middle';
+  m.items.forEach((t,i)=>ctx.fillText(t,x+6,y+(h-m.items.length*NM_ROW)/2+NM_ROW/2+i*NM_ROW+1)); ctx.restore(); }
+document.addEventListener('pointerdown',e=>{ const m=nativeMenu; if(!m||status!=='need_choice'||!vm) return;
+  const cv=$('cv'), rc=cv.getBoundingClientRect(), px=(e.clientX-rc.left)*800/rc.width, py=(e.clientY-rc.top)*600/rc.height, q=m.rect;
+  if(px>=q.x&&px<=q.x+q.w&&py>=q.y&&py<=q.y+q.h){ e.preventDefault(); const idx=Math.max(0,Math.min(m.items.length-1,Math.floor((py-q.y-(q.h-m.items.length*NM_ROW)/2)/NM_ROW))); const n=m.items[idx]; nativeMenu=null; log('选择: '+n); vm.choose(n); pump(); } },true);
+
+// 标题画面按钮文字 → VM 菜单项（0000003A 的 6 个分支）。前 3 个同名；其余按排除法加语义对应。
+const TITLE_ITEM = {'つづきから':'続きから','ムービー':'シーン回想','ゲーム終了':'プログラム終了'};
+let waitKey = '', waitRun = 0;   // 合并位置相同的连续 waiting_time 日志
+function flushWait(){ if(waitRun>1) log(`[STEP] 上一处 waiting_time 共连续 ${waitRun} 次`); waitKey=''; waitRun=0; }
+let lastViewTs=0; let motionActive = false, scene = false, objs = null, pages = [], pageIdx = 0, tailFx = [], tickN = 0;
+const cgs = new Map();   // cg-scene-v1：scene 下的 CG 层 名字 -> {src, t0}
+let padDir = 0, kbDirs = [], actReq = 0, menuReq = 0, extraKey = 0, nextMove = 0, lastTick = 0;
+const TICK = 33, MOVE_MS = 170;
+const TITLE = [['はじめから',.172,.609],['つづきから',.172,.744],['ムービー',.172,.876],['お世話モード',.813,.609],['オプション',.822,.744],['ゲーム終了',.822,.876]];
+const hist = [];
+function log(m){ hist.push(`[${new Date().toLocaleTimeString()}] ${m}`); if(hist.length>5000) hist.splice(0,hist.length-5000); $('log').textContent = hist.slice(-80).reverse().join('\n'); }
+const hex = h => { const b = new Uint8Array(h.length/2); for(let i=0;i<b.length;i++) b[i]=parseInt(h.substr(i*2,2),16); return b; };
+function resolve(p){ if(!p) return null; const c=p.replace(/\\/g,'/'); if(assets[p]) return assets[p]; if(assets[c]) return assets[c];
+  for(const [k,v] of Object.entries(assets)) if(k.endsWith(c)||c.endsWith(k)) return v; return null; }
+function aliasMap(m){ if(!m||m.version!==2) return m||{}; const out={};
+  for(const [key,r] of Object.entries(m.resources)){ const vs=new Set([key,key.replace(/\//g,'\\')]); const i=key.indexOf('/');
+    if(i>0){ const rest=key.slice(i+1); vs.add(rest); vs.add(rest.replace(/\//g,'\\')); }
+    for(const a of (r.extra_aliases||[])) vs.add(a); for(const v of vs) out[v]=r.path;
+    if(r.frames>1) frames[r.path]=r.frames;
+    if(r.frame_files&&r.frame_files.length) frameFiles[r.path]=r.frame_files;   // sizes-frames-v1
+    if((r.frames>1||(r.frame_files&&r.frame_files.length))&&r.delays) frameDelays[r.path]=r.delays;
+    if(r.width>0&&r.height>0) imageSizes[key]=[r.width,r.height]; }   // 多帧资源：PNG 横向拼接，manifest 写 frames=帧数
+  return out; }
+
+// TITLE 按钮（画布上直接点；位置取自原版标题画面比例）
+for(const [t,x,y] of TITLE){ const b=document.createElement('button'); b.textContent=t; b.style.left=x*100+'%'; b.style.top=y*100+'%'; b.onclick=()=>makeChoice(t); $('title').appendChild(b); }
+
+async function loadData(){
+  await init(); vm = new LmVm(); log('加载资源清单与脚本...');
+  try{ assets = aliasMap(await (await fetch('./assets/manifest.json')).json()); log(`媒体资源索引: ${Object.keys(assets).length} 条`); }catch(e){ log('未找到 assets/manifest.json'); }
+  const man = await (await fetch('./testdata/lsb_manifest.json')).json();
+  vm.set_host_var_candidates(await (await fetch('./testdata/host_vars.hex')).text());
+  for(const e of man){ const p=hex(e.path_cp932_hex), b=hex(e.basename_cp932_hex);
+    vm.add_page(p,b,new Uint8Array(await (await fetch(`./testdata/lsb/${e.extracted_filename}`)).arrayBuffer()));
+    if(e.extracted_filename==='0034_START.lsb') entryPath=p;
+    // live.lpb 的 exit_lsb = ノベルシステム\■終了時.lsb（本游戏实测）。
+    if(e.extracted_filename==='0055_■終了時.lsb') exitPath=p; }
+  log(`已挂载 ${man.length} 个 LSB 页面。`);
+  try{ const ti=await (await fetch('./assets/data/txt.index.json')).json(); const tb=new Uint8Array(await (await fetch('./assets/data/'+ti.blob)).arrayBuffer()); let n=0;
+    for(const e of ti.entries){ if(e.status!=='ok'||!e.path_cp932_hex) continue; vm.add_tsv(hex(e.path_cp932_hex),tb.subarray(e.offset,e.offset+e.bytes)); n++; }
+    log(`已注入 ${n} 个数据文件。`); }catch(e){ log('txt.index.json 失败: '+e); }
+  try{ const lr=await fetch('./assets/data/lpm.index.json'); if(!lr.ok) throw new Error('HTTP '+lr.status); const li=await lr.json(); let n=0;
+    for(const rel of li.files){ const fr=await fetch('./testdata/txt/'+rel.split('/').map(encodeURIComponent).join('/')); if(!fr.ok) throw new Error(rel+' HTTP '+fr.status); vm.add_file_utf8(rel,new Uint8Array(await fr.arrayBuffer())); n++; }
+    log(`已注入 ${n} 个 .lpm。`); }catch(e){ log('.lpm 注入失败: '+e); }
+}
+let starting=false;
+window.startPlay = async () => {
+  if(starting) return; starting=true;   // 防重复点击导致两个会话并发
+  if(!vm){ $('st').textContent='加载中...'; await loadData(); }
+  $('go').style.display='none';
+  vm.set_random_seed((Math.random()*4294967296)>>>0,(Math.random()*4294967296)>>>0);
+  { const t=new URLSearchParams(location.search).get('trace');   // 诊断：?trace=0000012E:225-250,0000012E:400-445
+    for(const part of (t||'').split(',')){ const m=/^(\w+):(\d+)-(\d+)$/.exec(part.trim()); if(!m) continue;
+      try{ vm.set_command_trace(m[1],+m[2],+m[3]); log('命令追踪: 页含 '+m[1]+' pc '+m[2]+'-'+m[3]); }catch(e){ log('set_command_trace: '+e); } } }
+  if(exitPath&&typeof vm.set_exit_page==='function') vm.set_exit_page(exitPath);
+  const initialPage = vm.start_session(entryPath);
+  sessionActive = true;
+  lastClockTs = null;
+  lastWaitPumpTs = 0;
+  lastTick = 0;
+  log('会话已启动，初始页: '+initialPage);
+  log('index.html 版本: host-time-v11');
+  lastTimerFires = 0; lastTimerLog = 0;
+  if(!/[?&]timers=0/.test(location.search)){
+    try{ vm.enable_timers(true); log('定时器调度: 已开启（地址加 ?timers=0 可关闭）'); }
+    catch(e){ log('VM 无 enable_timers（pkg 需要重新构建）: '+e); }
+  }
+  try{ vm.set_display_modes('640,480,32,60;800,600,32,60'); }catch(e){ log('set_display_modes: '+e); }
+  try{ vm.set_image_sizes(JSON.stringify(imageSizes)); log('图片尺寸表: '+Object.keys(imageSizes).length+' 条'); }catch(e){ log('set_image_sizes: '+e); }
+  try{ vm.set_frame_yield(true); log('帧驱动: VM 已按循环头让出 (status=frame)'); }catch(e){ log('VM 无 set_frame_yield，退回步数预算驱动'); }
+  pump();
+};
+// 取消当前等待中的菜单（存档/读档菜单等），等价于游戏里的右键；系统菜单请选「閉じる」。
+window.__vol={bgm:1,se:1,voice:1};
+function sndVol(path){ const s=String(path||''); return /^ボイス|voice/i.test(s)?window.__vol.voice:(/効果音|^SE|[\\/]SE[\\/]/.test(s)?window.__vol.se:window.__vol.bgm); }
+function updateVolPanel(status){
+  let box=document.getElementById('volpanel');
+  const o=(status==='need_choice'&&vm)?fetchObjs():null;
+  const names=o?Object.keys(o).filter(k=>k.startsWith('スライダー（')&&k.endsWith('）')):[];
+  if(!names.length){ if(box) box.remove(); return; }
+  if(box) return; // 拖动中不重建
+  box=document.createElement('div'); box.id='volpanel';
+  box.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:50;background:rgba(0,0,0,.85);color:#fff;padding:8px 10px;border-radius:8px;font-size:13px';
+  names.forEach(n=>{
+    const lo=Number(o[n].PR_MIN??0), hi=Number(o[n].PR_MAX??1000), cur=Number(o[n].PR_VALUE??0);
+    const row=document.createElement('div'); row.style.cssText='display:flex;align-items:center;gap:8px;margin:4px 0';
+    const lab=document.createElement('span'); lab.textContent=n.slice(6,-1); lab.style.minWidth='3.5em';
+    const rg=document.createElement('input'); rg.type='range'; rg.min=lo; rg.max=hi; rg.value=cur; rg.style.flex='1';
+    const val=document.createElement('span'); val.textContent=cur; val.style.minWidth='3em';
+    rg.addEventListener('input',()=>{
+      val.textContent=rg.value;
+      const k=n.includes('BGM')?'bgm':(n.includes('効果音')?'se':'voice'); window.__vol[k]=(Number(rg.value)-lo)/Math.max(1,hi-lo);
+      if(k==='bgm') $('snd').volume=window.__vol.bgm;
+      try{ vm.set_slider(n,BigInt(rg.value)); pump(); }catch(e){ log('滑块: '+e); }
+    });
+    row.append(lab,rg,val); box.append(row);
+  });
+  document.body.append(box);
+}
+window.cancelMenu=()=>{
+  if(!vm){ return; }
+  try{ vm.cancel_menu(); $('act').style.display='none'; log('取消菜单'); pump(); }
+  catch(e){
+    if(String(e).includes('no menu is waiting')){
+      if(lastMenuItems.includes('閉じる')){ $('act').style.display='none'; log('退出 → 閉じる'); try{ vm.choose('閉じる'); }catch(e2){ log('退出: '+e2); } pump(); }
+      else log('取消菜单: 当前没有可取消的菜单');
+    } else log('取消菜单: '+e);
+  }
+};
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&vm&&status==='need_choice') window.cancelMenu(); });  // menu-exit-v1
+// 左键/轻点：无限等待的界面按画面矩形命中最上层带左键回调的可见对象（地图画面沿用原有操作）。
+$('cv').parentElement.addEventListener('click',e=>{
+  if(!vm||status!=='waiting_time'||pages.length||e.target.closest('button,input')||typeof vm.left_click!=='function') return;
+  const r=$('cv').parentElement.getBoundingClientRect(), k=Math.min(r.width/800,r.height/600);
+  const x=(e.clientX-r.left-(r.width-800*k)/2)/k, y=(e.clientY-r.top-(r.height-600*k)/2)/k;
+  const o=fetchObjs()||{}; let hit=null, best=-Infinity;
+  for(const [n,p] of Object.entries(o)){
+    if(!(p.PR_ONLBTNDOWN||p.PR_ONLBTNUP)||inCab(o,n)||!vis(p.PR_VISIBLE)) continue;
+    const L=num(p.PR_LEFT), T=num(p.PR_TOP); if(L==null||T==null) continue;
+    const im=typeof p.PR_SOURCE==='string'?img(p.PR_SOURCE):null;
+    const w=num(p.PR_WIDTH)>0?num(p.PR_WIDTH):(im?im.naturalWidth/(frames[im.__u]||1):0), h=num(p.PR_HEIGHT)>0?num(p.PR_HEIGHT):(im?im.naturalHeight:0);
+    const pri=num(p.PR_PRIORITY)??0;
+    if(x>=L&&y>=T&&x<L+w&&y<T+h&&pri>=best){ best=pri; hit=n; }
+  }
+  try{ const fired=vm.left_click(hit??undefined); if(hit) log('点击: '+hit+(fired?' 已触发':'')); pump(); }catch(err){ log('left_click: '+err); }
+});
+// 右键 / 安卓长按（浏览器会发 contextmenu）：菜单中沿用取消；无限等待的界面走 VM 的 right_click。
+document.addEventListener('contextmenu',e=>{ if(!vm) return;
+  if(status==='need_choice'){ e.preventDefault();
+    // 只有 RCLICKSCRAP 菜单由 VM 销毁；带「閉じる」的菜单沿用原有取消逻辑。
+    let done=false; try{ done=typeof vm.right_click==='function'&&vm.right_click(undefined); }catch(err){ log('right_click: '+err); }
+    if(done){ $('act').style.display='none'; log('右键: 关闭菜单'); pump(); }
+    else if(lastMenuItems.includes('閉じる')) window.cancelMenu();
+    return; }
+  if(status!=='waiting_time') return;
+  e.preventDefault();
+  if(typeof vm.right_click!=='function'){ log('右键: wasm 还是旧版本，请重新构建'); return; }
+  // 没有指针命中测试：取带右键回调的对象里最后一个（近似）。
+  const o=fetchObjs()||{}; const t=Object.keys(o).filter(n=>o[n].PR_ONRBTNDOWN).pop();
+  try{ const fired=vm.right_click(t); log('右键: '+(t||'(无对象回调)')+(fired?' 已触发':'')); pump(); }catch(err){ log('right_click: '+err); }
+});
+window.debugMenu=()=>{
+  if(!vm){ log('调试: 请先启动游戏'); return; }
+  try{ vm.debug_set_var('メニューコマンド使用許可',1n); log('调试: 已允许菜单（メニューコマンド使用許可=1）。对话需先推进到地图操作状态，再按 B 或 M'); }
+  catch(e){ log('调试: 无法设置菜单权限: '+e); }
+};
+// f2-timer-service-v1：宿主持有 need_choice 期间继续跑定时器回调。
+// 状态画面里主人公的文字由 1ms 定时器生成（ObjDel/MesNew/TextIns），紧接着的「閉じる」菜单是宿主等待，
+// 不跑回调的话文字框一直是空的，要点「閉じる」VM 恢复后才第一次出现。
+let lastSvcTs=0, svcWarned=false; const SVC_MS=120;
+function serviceTimers(){
+  if(!vm||busy) return;
+  let r; try{ r=JSON.parse(vm.service_timers(4000)); }
+  catch(e){ if(!svcWarned){ svcWarned=true; log('service_timers: '+e+'（pkg 需要重新构建）'); } return; }
+  if(r.blocked_reason) log('[TIMER-SVC] blocked: '+r.blocked_reason);
+  const tb=r.text_batches||[];
+  if(!r.steps&&!tb.length) return;
+  fetchObjs();
+  for(const b of tb){ const tg=b.target||''; const ob=objs&&objs[tg];
+    if(tg&&tg!==MAIN_BOX&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){
+      const ps=buildPages(b).pages; const t=ps.map(q=>(q.sp?q.sp+'\n':'')+q.body).join('\n');
+      if(boxText.get(tg)!==t){ boxText.set(tg,t); const n=(boxLog.get(tg)||0)+1; boxLog.set(tg,n);
+        if(n<=6) log('[BOXTEXT/定时器] '+tg+' ← '+t.replace(/\n/g,'⏎').slice(0,200)); } } }
+}
+function pump(budget){
+  if(!vm||busy) return; busy=true;
+  try{
+    const d=new Date(); try{ vm.set_host_datetime(d.getFullYear(),d.getMonth()+1,d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds()); }catch(e){}
+    onReport(JSON.parse(vm.step_session(budget||6000,true)));
+  }
+  catch(e){ log('执行错误: '+e); $('st').textContent='错误: '+e; }
+  finally{ busy=false; }
+}
+
+// ---------- 对话：按 PAUSE/TEXTCLEAR/MESEND 分页，首行=说话人 ----------
+const MAIN_BOX='メッセージボックス', boxText=new Map(), boxLog=new Map();   // boxtext-v1
+function drawBoxText(ctx,o){ const p=o.p, sz=num(p.PR_FONTSIZE)||20, lh=sz;   // boxtext-v3
+  ctx.save(); ctx.font=sz+'px "MS Gothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.textBaseline='top'; ctx.fillStyle='#fff'; ctx.shadowColor='#000'; ctx.shadowBlur=2;
+  let y=Math.round(o.y); for(const ln of o.bt.split('\n')){ let cx=Math.round(o.x); for(const ch of ln){ const w=ctx.measureText(ch).width; ctx.fillText(ch,cx+Math.max(0,(sz-w)/2),y); cx+=sz; } y+=lh; } ctx.restore(); }
+function buildPages(b){
+  const out=[]; let lines=[], cur='', has=false, fx=[], hide=false;
+  const flush=()=>{ if(cur!==''||has){ if(cur!=='') lines.push(cur); }
+    const ls=lines.filter((_,i)=>true); const any=ls.some(s=>s.trim()!=='');
+    if(any){ const sp=ls.length>=2?ls[0]:''; const body=(ls.length>=2?ls.slice(1):ls).join('\n'); out.push({sp,body,fx,hide}); fx=[]; }
+    lines=[]; cur=''; has=false; };
+  const segs=b.segs||[['c',b.text||''],...(b.events||[]).map(e=>['e',e])];
+  for(const s of segs){ const k=s[0];
+    if(k==='c'){ cur+=s[1]; has=true; }
+    else if(k==='v'){ cur+=s[1]; has=true; }
+    else if(k==='r'){ if(has||cur!==''){ lines.push(cur); cur=''; } }
+    else { const ev=s[1]; const name=ev.replace(/^[\x01^]+/,'').split(/[\r\n]/)[0];
+      if(name==='PAUSE'||name==='TEXTCLEAR'||name==='MESEND') flush();
+      else if(name==='MESOFF') hide=true; else if(name==='MESON') hide=false;
+      else fx.push(ev); } }
+  flush(); return {pages:out, tail:fx};
+}
+// audio-channels-v1：PLAYSND / STOPSND 按通道（BGM / SE / SE2 / VOICE / VOICE2）播放
+const sndCh=new Map();
+function sndPlay(p){ const path=p[1], ch=p[2]||'SE'; const u=resolve(path);
+  log('音频['+ch+']: '+(path||'-')+(p[3]==='REPEAT'?' (循环)':'')); if(!u) return;
+  let a=sndCh.get(ch); if(!a){ a=new Audio(); sndCh.set(ch,a); }
+  clearInterval(a.__fade); a.pause(); a.src=u; a.loop=(p[3]==='REPEAT');
+  const lv=Number(p[4]); a.__base=sndVol(path)*(lv>0?Math.min(1,lv/1000):1); a.volume=a.__base; a.play().catch(()=>{}); }
+function sndStop(p){ const ch=p[1], ms=Number(p[2])||0; const list=ch?[sndCh.get(ch)]:[...sndCh.values()];
+  for(const a of list){ if(!a) continue; clearInterval(a.__fade);
+    if(ms<=0||a.paused){ a.pause(); continue; }
+    const t0=performance.now(), v0=a.volume;
+    a.__fade=setInterval(()=>{ const k=(performance.now()-t0)/ms; if(k>=1){ clearInterval(a.__fade); a.pause(); } else a.volume=v0*(1-k); },40); }
+  log('音频['+(ch||'全部')+']: 停止'+(ms>0?'（淡出 '+ms+'ms）':'')); }
+function runFx(list){ for(const ev of list||[]){ const p=ev.split(/[\r\n]+/), c=p[0].replace(/^[\x01^]+/,'');
+  if(c==='CREATECG'||c==='CHANGECG'){ const u=resolve(p[2]); log('背景: '+(p[2]||'-'));
+    if(scene){ const nm=p[1]||'CG'; const old=cgs.get(nm); cgs.set(nm,{src:p[2],t0:(old&&c==='CHANGECG')?old.t0:performance.now()}); if(!u) log('CG 资源缺失: '+(p[2]||'-')); }   // cg-scene-v1
+    else if(u){ $('bg-img').src=u; $('bg-img').style.opacity=1; } }
+  else if(c==='DELETECG'){ if(scene){ if(p[1]) for(const nm of p[1].split(',')) cgs.delete(nm.trim()); else cgs.clear(); }
+    $('bg-img').style.opacity=0; log('背景: (已清除)'+(p[1]?' '+p[1]:'')); }
+  else if(c==='PLAYSND'){ sndPlay(p); }
+  else if(c==='STOPSND'){ sndStop(p); } } }
+function showPage(){ const pg=pages[pageIdx]; if(!pg) return; runFx(pg.fx); pg.fx=[];
+  $('dlg').style.display=pg.hide?'none':'block'; $('sp').textContent=pg.sp; $('sp').style.display=pg.sp?'block':'none'; $('tx').textContent=pg.body;
+  $('nx').style.display='block'; if($('auto').checked){ const n=pageIdx, id=pages; setTimeout(()=>{ if(pages===id&&pageIdx===n) confirmKey(); },1300); } }
+window.confirmKey = () => {
+  if(pages.length){ if(pageIdx<pages.length-1){ pageIdx++; showPage(); return; }
+    pages=[]; $('dlg').style.display='none'; runFx(tailFx); tailFx=[];
+    if(status==='wait_click'){ try{ vm.advance(); }catch(e){ log('advance: '+e); } } pump(); return; }
+  if(scene) actReq=1;
+};
+
+function saveScreenBytes(){
+  // 把当前画布截成 PNG 字节交给 VM（VM 只按脚本给的路径存成虚拟文件，不解码）
+  const cv=$('cv'); const url=cv.toDataURL('image/png'); const bin=atob(url.split(',')[1]);
+  const u8=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u8[i]=bin.charCodeAt(i); return u8;
+}
+function onReport(r){
+  if(r.status==='need_save_screen'){
+    const q=r.save_screen||{}; $('st').textContent='状态: need_save_screen';
+    try{ const b=saveScreenBytes(); vm.complete_save_screen(b); log(`[SaveScreen] ${q.path} 已写入 ${b.length} 字节（画布截图）`); }
+    catch(e){ log('[SaveScreen] 失败: '+e); return; }
+    setTimeout(()=>pump(),0); return;
+  }
+  status=r.status;
+  for(const e of r.scene_events||[]){
+    const raw=JSON.stringify(e);
+    if(/敵体力ゲージ|敵HP|敵体力ゲージ背景|回復表示C[123]|kC[123]削除/.test(raw))
+      log('[SCENE] '+raw);
+  }
+  if(r.status!=='frame'&&r.status!=='max_steps'){ menuReq=0; actReq=0; extraKey=0; }
+  if(r.status!=='need_choice'&&r.status!=='need_action') $('act').style.display='none';
+  if(r.status!=='need_choice') nativeMenu=null;
+  updateVolPanel(r.status);
+  $('st').textContent=`状态: ${r.status} (累计指令: ${r.total_executed})`; $('pos').textContent=`${r.page} @ PC ${r.pc}`;
+  if(r.status==='waiting_time'){
+    const k=`${r.page}@${r.pc}`;
+    if(k===waitKey) waitRun++;
+    else { flushWait(); waitKey=k; waitRun=1; log(`[STEP] status=waiting_time ${r.page} pc=${r.pc}（相同位置的连续等待只记一次）`); }
+  } else if(r.status!=='frame'&&r.status!=='max_steps'){
+    flushWait();
+    log(`[STEP] status=${r.status} ${r.page} pc=${r.pc} steps+=${r.steps}`+(r.blocked_reason?` reason=${r.blocked_reason}`:''));
+  }
+  const np=[], boxNow=new Map();
+  for(const b of r.text_batches||[]){ const {pages:ps,tail}=buildPages(b); const tg=b.target||''; const ob=objs&&objs[tg];
+    if(tg&&tg!==MAIN_BOX&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){   // 写给别的消息框对象：画在它自己的位置
+      const t=ps.map(q=>(q.sp?q.sp+'\n':'')+q.body).join('\n'); boxNow.set(tg,(boxNow.has(tg)?boxNow.get(tg)+'\n':'')+t); tailFx.push(...tail); }
+    else { np.push(...ps); tailFx.push(...tail); } }
+  for(const [k,v] of boxNow){ if(boxText.get(k)!==v){ boxText.set(k,v); const n=(boxLog.get(k)||0)+1; boxLog.set(k,n);
+    if(n<=6) log('[BOXTEXT] '+k+' ← '+v.replace(/\n/g,'⏎').slice(0,200)); } }
+  if(np.length){ pages=np; pageIdx=0; showPage(); }
+  else if(tailFx.length){ runFx(tailFx); tailFx=[]; }
+  if(!np.length&&r.status==='dialogue') setTimeout(()=>{ if(!pages.length) pump(); },30);   // boxtext-v2：文字已画到画布，没有对话页等点击，自动继续推 VM   // 没有文本页时（标题画面）事件立即执行
+  if(r.status==='blocked'){ const o=fetchObjs()||{}; const bad=Object.entries(o).filter(([id,p])=>typeof p.PR_PRIORITY!=='number').map(([id,p])=>`${id}|pri=${p.PR_PRIORITY}|src=${p.PR_SOURCE}`);
+    log(`[BLOCKED] 优先级非数值的对象 ${bad.length} 个:\n`+bad.join('\n')); }
+  if(r.status==='need_action'){ const bs=r.buttons||[]; log('[ACTION] 可点击对象: '+JSON.stringify(bs)); if(r.trace) log('[SPIN-TRACE] '+r.trace.join(' -> ')); const box=$('actb'); box.textContent='';
+    for(const n of bs){ const b=document.createElement('button'); b.textContent=n; b.onclick=()=>{ $('act').style.display='none'; try{ vm.click_button(n); log('点击: '+n); }catch(e){ log('click_button: '+e); } pump(); }; box.appendChild(b); }
+    if(!bs.length) box.textContent='（VM 未报告可点击对象）'; $('act').style.display='flex'; }
+  if(r.status==='need_choice'){ const it=r.menu_items||[]; lastMenuItems=it;
+    if(it.length&&!it.includes('はじめから')){ log('[MENU] '+JSON.stringify(it)); const box=$('actb'); box.textContent='';
+      for(const n of it){ const b=document.createElement('button'); b.textContent=n; b.onclick=()=>{ $('act').style.display='none'; log('选择: '+n); vm.choose(n); pump(); }; box.appendChild(b); }
+      nativeMenu=scene?nativeMenuFor(it):null;   // nmenu-multi-v1：canvas 未显示（还没进地图）时走 #act
+      if(nativeMenu){ $('act').style.display='none'; log('[NATIVEMENU] '+JSON.stringify(nativeMenu.rect)); } else $('act').style.display='flex'; }
+    else $('title').style.display='block'; }
+  else if(r.status==='need_input'){ $('im').style.display='flex'; if(r.input_fields&&r.input_fields[0]) $('inp').value=r.input_fields[0].default_text||'みらい'; }
+  if(['max_steps','frame','wait_click','dialogue','need_choice','need_input','blocked'].includes(r.status)){
+    if(!scene&&findMap(fetchObjs())){ scene=true; $('bg-img').style.opacity=0; $('cv').style.display='block'; log('进入地图场景（帧驱动）'); }
+    else if(scene) fetchObjs();
+  }
+}
+window.makeChoice = c => {
+  const item = TITLE_ITEM[c] || c;
+  if(lastMenuItems.length && !lastMenuItems.includes(item)){
+    log(`标题按钮「${c}」在 VM 菜单里没有对应项（${item}）；VM 菜单: ${JSON.stringify(lastMenuItems)}`);
+    return;   // 保留标题面板，不分派
+  }
+  $('title').style.display='none'; vm.choose(item); log('选择: '+c+(item!==c?` → ${item}`:'')); pump();
+};
+window.submitName = () => { const n=$('inp').value.trim()||'みらい'; $('im').style.display='none'; vm.submit_input(n); log('提交名字: '+n); pump(); };
+
+// ---------- 场景绘制 ----------
+const imgs=new Map(); const tw=new Map();
+function fetchObjs(){ try{ objs=JSON.parse(vm.session_objects()); }catch(e){ objs=null; } return objs; }
+function inCab(o,id){ let c=id; for(let d=0;d<64;d++){ const p=o[c]; if(!p) return false; const pa=p.PR_PARENT; if(pa==null||pa==='') return false; if(pa==='\u0001') return true; c=pa; } return false; }
+function findMap(o){ if(!o) return null; return Object.entries(o).find(([id,p])=>!inCab(o,id)&&(id==='背景'||p.PR_NAME==='背景')&&typeof p.PR_SOURCE==='string'&&p.PR_SOURCE.includes('マップチップ'))||null; }
+const missingAssets=new Set();
+function img(src){ const u=resolve(src); if(!u){ if(!missingAssets.has(src)){ missingAssets.add(src); log('缺少资源(资源清单里没有): '+src); } return null; } let i=imgs.get(u); if(!i){ i=new Image(); i.src=u; i.onerror=()=>log('图片加载失败 '+u); imgs.set(u,i); } i.__u=u; return i.complete&&i.naturalWidth>0?i:null; }
+function imgByUrl(u){ let i=imgs.get(u); if(!i){ i=new Image(); i.src=u; i.onerror=()=>log('图片加载失败 '+u); imgs.set(u,i); } return i.complete&&i.naturalWidth>0?i:null; }   // sizes-frames-v1
+const GAL_DELAY_MS=Number(new URLSearchParams(location.search).get('galdelay'))||1;   // GAL 帧延迟的单位（ms/单位；可用 ?galdelay=10 临时改；manifest 没有 delays 时每帧 400ms）
+function frameAtTime(ts,delays,n){ const dl=i=>(delays&&delays[i]>0)?Math.max(40,delays[i]*GAL_DELAY_MS):400; let tot=0; for(let i=0;i<n;i++) tot+=dl(i);
+  let t=ts%tot; for(let i=0;i<n;i++){ if(t<dl(i)) return i; t-=dl(i); } return 0; }
+const num=v=>{ if(typeof v==='number'&&isFinite(v)) return v; if(typeof v==='string'&&v.trim()!==''){ const n=Number(v); if(isFinite(n)) return n; } return null; };
+const vis=v=>!(v===false||v===0||v==='false');
+// LCM-BEGIN  LiveCinema 时间线（纯函数部分，可在 node 里测）
+function lcmOps(c, t){   // t 为时间单位数；返回当前应绘制的元素（已插值），按图层从后到前
+  const ops=[];
+  for(const it of c.items){
+    if(t<it.start||t>=it.start+it.dur) continue;
+    const k=it.dur>0?(t-it.start)/it.dur:1, L=(a,b)=>a+(b-a)*k;
+    ops.push({it, x:L(it.x0,it.x1), y:L(it.y0,it.y1), sx:L(it.sx0,it.sx1), sy:L(it.sy0,it.sy1)});
+  }
+  return ops.sort((a,b)=>b.it.layer-a.it.layer);
+}
+// LCM-END
+const LCMQ=new URLSearchParams(location.search), LCM_TICK_MS=Number(LCMQ.get('lcmtick'))||10, LCM_ALL=LCMQ.get('lcm')==='all';
+const LCM_DRAW=/サーチ画面|レベルアップ|爆風|魔法|移動ムービー用gale|移動シネマ作成用/, LCM_ONESHOT=/爆風|魔法|移動ムービー用gale|移動シネマ作成用/, cinCache=new Map(), cinStart=new Map(); let drawFrameNo=0;
+function cinema(src){ const u=resolve(src); if(!u){ if(!missingAssets.has(src)){ missingAssets.add(src); log('缺少资源(资源清单里没有): '+src+'（先运行 export_lcm.py）'); } return null; }
+  let c=cinCache.get(u); if(c===undefined){ cinCache.set(u,null);
+    fetch(u).then(r=>r.json()).then(j=>{ cinCache.set(u,j); log('[LCM] 已加载 '+src+'（'+j.items.length+' 个元素，总长 '+j.total+'）'); }).catch(e=>log('[LCM] 加载失败 '+u+' '+e)); return null; }
+  return c; }
+function drawCinema(ctx,o,ts){
+  const c=cinema(o.src); if(!c) return;
+  let st=cinStart.get(o.id); if(!st||st.src!==o.src||drawFrameNo-st.last>5){ st={t0:ts,src:o.src,last:drawFrameNo}; cinStart.set(o.id,st); log('[LCM] 开始播放 '+o.src); } st.last=drawFrameNo;
+  const loopQ=LCMQ.get('lcmloop'), loop=loopQ!=null?loopQ==='1':/サーチ画面/.test(o.src);
+  let t=(ts-st.t0)/LCM_TICK_MS; if(loop&&c.total>0) t%=c.total;
+  else if(t>=c.total){   // l4-explosion-v1：一次性特效播完 → 像 AUTOSCRAP 一样销毁对象，下次重新创建时才会重播
+    if(LCM_ONESHOT.test(o.src)&&LCMQ.get('lcmkeep')!=='1'&&vm){ try{ vm.remove_object(o.id); }catch(e){ log('remove_object: '+e+'（pkg 需要重新构建）'); } cinStart.delete(o.id); log('[LCM] 播放结束，移除 '+o.id); }
+    return; }
+  const X=Math.round(o.x), Y=Math.round(o.y);
+  for(const op of lcmOps(c,t)){ const it=op.it;
+    if(it.kind==='image'){ const im=img(it.src); if(!im) continue; const nf=frames[im.__u]||1, fw=im.naturalWidth/nf, fh=im.naturalHeight;
+      ctx.drawImage(im,0,0,fw,fh,X+op.x-it.ax*op.sx,Y+op.y-it.ay*op.sy,fw*op.sx,fh*op.sy);
+    } else { ctx.save(); ctx.translate(X+op.x-it.ax*op.sx,Y+op.y-it.ay*op.sy); ctx.scale(op.sx,op.sy);
+      ctx.font=it.size+'px "'+it.font+'","MS Gothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.textBaseline='top'; ctx.fillStyle=it.color; ctx.fillText(it.text,0,0); ctx.restore(); } } }
+// cg-scene-v1：CG 层。水平居中、底对齐；多帧条带（REPEAT）循环播放；超过 800x600 时等比缩小。
+function drawCg(ctx,o,ts){ const im=img(o.src); if(!im) return;
+  const nf=frames[im.__u]||1, fw=im.naturalWidth/nf, fh=im.naturalHeight; if(!(fw>0&&fh>0)) return;
+  const k=Math.min(1,800/fw,600/fh), dw=fw*k, dh=fh*k; const fi=nf>1?Math.floor(Math.max(0,ts-o.cg.t0)/120)%nf:0;
+  ctx.drawImage(im,fi*fw,0,fw,fh,(800-dw)/2,600-dh,dw,dh); }
+function draw(ts){
+  if(!objs) return; drawFrameNo++; const cv=$('cv'), ctx=cv.getContext('2d'); ctx.imageSmoothingEnabled=false; ctx.fillStyle='#000'; ctx.fillRect(0,0,800,600);
+  const list=[]; let order=0; let baseRect=null;   // dlg-base-v1
+  for(const [id,p] of Object.entries(objs)){ if(!p||inCab(objs,id)) continue; const src=p.PR_SOURCE;
+    if(boxText.has(id)){ if(!vis(p.PR_VISIBLE)){ boxText.delete(id); continue; } const bx=num(p.PR_LEFT), by=num(p.PR_TOP);
+      if(bx!=null&&by!=null) list.push({id,p,src:'',x:bx,y:by,pri:num(p.PR_PRIORITY)??0,o:order++,bt:boxText.get(id)}); continue; }
+    if(typeof src!=='string'||!vis(p.PR_VISIBLE)) continue;
+    const isLcm=/\.lcm$/i.test(src); if(isLcm?!(LCM_ALL||LCM_DRAW.test(src)):!/\.gal$/i.test(src)) continue;
+    if(!pages.length&&(id==='メッセージボックス土台'||p.PR_NAME==='メッセージボックス土台')) continue;   // 没有对话文字时不画会话框底板（原版地图空闲时没有这个框）
+    const isMap=(id==='背景'||p.PR_NAME==='背景')&&src.includes('マップチップ');
+    const x=isMap?0:(num(p.PR_LEFT)??(isLcm?0:null)), y=isMap?0:(num(p.PR_TOP)??(isLcm?0:null)); if(x==null||y==null) continue;
+    list.push({id,p,src,x,y,pri:isMap?-1:(num(p.PR_PRIORITY)??0),o:order++}); }
+  for(const k of [...boxText.keys()]) if(!objs[k]) boxText.delete(k);   // 对象被删除：文字一起消失
+  for(const [nm,c] of cgs) list.push({id:'\x02cg:'+nm,p:{},src:c.src,x:0,y:0,pri:300,o:order++,cg:c});   // cg-scene-v1
+  list.sort((a,b)=>a.pri-b.pri||a.o-b.o);
+  for(const o of list){ if(o.bt!=null){ drawBoxText(ctx,o); continue; } if(o.cg){ drawCg(ctx,o,ts); continue; } if(/\.lcm$/i.test(o.src)){ drawCinema(ctx,o,ts); continue; } const im=img(o.src); if(!im) continue; const p=o.p;
+    let st=tw.get(o.id); if(!st){ st={x:o.x,y:o.y,fx:o.x,fy:o.y,t0:-1e9,rx:o.x,ry:o.y}; tw.set(o.id,st); }
+    if(motionActive&&!st.legacy){   // VM 已给出连续位置：不再叠加宿主补间；“正在移动”= 最近 120ms 内位置变过
+      if(st.x!==o.x||st.y!==o.y){ st.mv=ts; st.x=o.x; st.y=o.y; }
+      st.rx=o.x; st.ry=o.y; st.fx=o.x; st.fy=o.y; st.t0=-1e9;
+    } else if(st.x!==o.x||st.y!==o.y){ st.fx=st.rx; st.fy=st.ry; st.x=o.x; st.y=o.y; st.t0=Math.hypot(o.x-st.fx,o.y-st.fy)>120?-1e9:ts; }
+    const k=Math.min(1,(ts-st.t0)/MOVE_MS); if(!motionActive){ st.rx=st.fx+(st.x-st.fx)*k; st.ry=st.fy+(st.y-st.fy)*k; } const moving=motionActive?(ts-(st.mv||-1e9)<120):k<1;
+    const nf=frames[im.__u]||1, fw=im.naturalWidth/nf, fh=im.naturalHeight; let fi=0;   // 行走/闪光：多帧条带
+    if(nf>1){ const d=num(p.PR_DELAY); const ms=d>20&&d<1000?d:120; fi=(o.id==='主人公'||p.PR_NAME==='主人公')?(moving?Math.floor(ts/ms)%nf:0):Math.floor(ts/ms)%nf; }
+    let imF=im; { const ff=frameFiles[im.__u]; if(ff){ for(const fu of ff) imgByUrl(fu); const k=frameAtTime(ts,frameDelays[im.__u],ff.length+1); if(k>0){ const i2=imgByUrl(ff[k-1]); if(i2) imF=i2; } } }   // sizes-frames-v1：大图逐帧文件
+    let a=1; const ra=num(p.PR_ALPHA); if(ra!=null) a=Math.max(0,Math.min(1,ra>1?ra/255:ra));
+    const w=num(p.PR_WIDTH)>0?num(p.PR_WIDTH):fw, h=num(p.PR_HEIGHT)>0?num(p.PR_HEIGHT):fh;
+    ctx.save(); ctx.globalAlpha=a; const X=Math.round(st.rx), Y=Math.round(st.ry);
+    if(o.id==='メッセージボックス土台'||p.PR_NAME==='メッセージボックス土台') baseRect={x:X,y:Y,w,h};
+    const map=p.PR_MAPTEXT, gw=num(p.PR_GLYPHWIDTH), gh=num(p.PR_GLYPHHEIGHT);
+    if(typeof map==='string'&&map&&p.PR_TEXT!=null&&gw>0){                      // CGCaption 数字条带（Lv/HP/GOLD…）
+      const t=String(p.PR_TEXT), ghh=gh>0?gh:fh; let cx=X;
+      const frameX=fi*fw; for(const ch of t){ const gi=map.indexOf(ch); if(gi>=0) ctx.drawImage(im,frameX+gi*gw,0,gw,ghh,cx,Y,gw,ghh); cx+=gw; }
+    } else if(num(p.PR_BARSIZE)>0&&num(p.PR_MAX)!=null&&num(p.PR_VALUE)!=null){  // GaugeNew：PR_BARSIZE = 满格逻辑宽度（图为 2x，如敌 100px 图 → 50）；按 VALUE/MAX 裁切
+      const mn=num(p.PR_MIN)||0, mx=num(p.PR_MAX), f=mx>mn?Math.max(0,Math.min(1,(num(p.PR_VALUE)-mn)/(mx-mn))):1;
+      if(f>0) ctx.drawImage(im,0,0,Math.max(1,fw*f),fh,X,Y,Math.max(1,num(p.PR_BARSIZE)*f),h);
+    } else if(num(p.PR_MAX)!=null&&num(p.PR_VALUE)!=null&&!/枠|背景/.test(o.src+o.id)){  // 无 BARSIZE 的量表：按比例裁切
+      const mn=num(p.PR_MIN)||0, mx=num(p.PR_MAX), f=mx>mn?Math.max(0,Math.min(1,(num(p.PR_VALUE)-mn)/(mx-mn))):1;
+      if(f>0) ctx.drawImage(im,0,0,Math.max(1,fw*f),fh,X,Y,Math.max(1,w*f),h);
+    } else {
+      const fl=p.PR_FLIPH===true, fv=p.PR_FLIPV===true;
+      ctx.translate(X+(fl?w:0),Y+(fv?h:0)); ctx.scale(fl?-1:1,fv?-1:1); ctx.drawImage(imF,fi*fw,0,fw,fh,0,0,w,h);
+    }
+    ctx.restore(); }
+  drawNativeMenu(ctx);
+  const dl=$('dlg').style;   // 文字层跟随底板矩形（画布 800x600 → 百分比）；没有底板时恢复默认样式
+  if(baseRect){ dl.left=baseRect.x/8+'%'; dl.top=baseRect.y/6+'%'; dl.width=baseRect.w/8+'%'; dl.height=baseRect.h/6+'%';
+    dl.right='auto'; dl.bottom='auto'; dl.maxHeight='none'; dl.minHeight='0'; dl.background='transparent'; dl.border='none'; }
+  else { for(const k of ['left','top','width','height','right','bottom','maxHeight','minHeight','background','border']) dl[k]=''; }
+}
+function frameLoop(ts){
+  requestAnimationFrame(frameLoop); if(!vm) return;
+
+  // 独立虚拟时钟：不依赖地图场景，也不改变按键 TICK 节拍。
+  if(sessionActive){
+    if(lastClockTs===null) lastClockTs=ts;
+    else {
+      const dt=Math.min(100,Math.max(0,ts-lastClockTs));
+      lastClockTs=ts;
+      if(dt>0){
+        try{ vm.advance_time(Math.round(dt)); }
+        catch(e){ log('advance_time: '+e); }
+        // VM 内部已对 PropMotion 做连续插值：运动期间每帧取对象，直接按 VM 位置绘制
+        try{ motionActive=vm.motion_active_count()>0; }catch(e){ motionActive=false; /* 旧 pkg 没有该方法：退回自制补间 */ }
+        if(scene&&motionActive) fetchObjs();
+      }
+    }
+  }
+
+  if(sessionActive&&ts-lastTimerLog>=3000){
+    lastTimerLog=ts;
+    try{ const n=vm.timer_fire_count(); if(n!==lastTimerFires){ lastTimerFires=n; log('定时器回调累计: '+n); } }
+    catch(e){ /* 旧 pkg 没有该方法 */ }
+  }
+
+  // Wait 到期后恢复 VM；等待期间每 TICK 检查一次，避免每帧重复泵指令。
+  let resumedWait=false;
+  if(sessionActive&&status==='waiting_time'&&!busy&&!pages.length&&ts-lastWaitPumpTs>=TICK){
+    lastWaitPumpTs=ts;
+    pump();
+    resumedWait=true;
+  }
+
+  if(sessionActive&&status==='need_choice'&&!busy&&ts-lastSvcTs>=SVC_MS){ lastSvcTs=ts; serviceTimers(); }   // f2-timer-service-v1
+  const mapState=status==='max_steps'||status==='frame';
+  if(!resumedWait&&scene&&mapState&&!busy&&!pages.length&&ts-lastTick>=TICK){
+    lastTick=ts;
+    tick(ts);
+  }
+  if(scene) draw(ts);
+  else {   // 非地图画面（シーン回想等）：原版每帧画当前屏的对象树，这里有可见图片对象就显示画布
+    if(status==='waiting_time'&&ts-lastViewTs>=100){ lastViewTs=ts; fetchObjs(); }
+    const show=status==='waiting_time'&&$('title').style.display!=='block'&&!!objs&&Object.entries(objs).some(([id,p])=>p&&!inCab(objs,id)&&typeof p.PR_SOURCE==='string'&&/\.gal$/i.test(p.PR_SOURCE)&&vis(p.PR_VISIBLE)&&num(p.PR_LEFT)!=null);
+    $('cv').style.display=show?'block':'none'; if(show) draw(ts);
+  }
+}
+function tick(ts){
+  const dir=padDir||kbDirs[kbDirs.length-1]||0; let k=0;
+  if(actReq){ k=13; actReq=0; } else if(menuReq){ k=77; menuReq=0; } else if(extraKey){ k=extraKey; extraKey=0; }
+  else if(dir&&ts>=nextMove){ k=dir; nextMove=ts+MOVE_MS; }
+  if(k){ try{ vm.queue_key(k); }catch(e){ log('queue_key: '+e); } }
+  pump(k?20000:4000); tickN++; if(k||tickN%4===0) fetchObjs();
+}
+requestAnimationFrame(frameLoop);
+
+// ---------- 输入：十字区（按住连走+滑动换向）+ A/B + 键盘 ----------
+const pad=$('pad');
+function dirAt(e){ const r=pad.getBoundingClientRect(), dx=e.clientX-(r.left+r.width/2), dy=e.clientY-(r.top+r.height/2);
+  if(Math.hypot(dx,dy)<r.width*.1) return 0; return Math.abs(dx)>Math.abs(dy)?(dx<0?37:39):(dy<0?38:40); }
+pad.addEventListener('pointerdown',e=>{ pad.setPointerCapture(e.pointerId); const d=dirAt(e); if(d!==padDir) nextMove=0; padDir=d; e.preventDefault(); });
+pad.addEventListener('pointermove',e=>{ if(!pad.hasPointerCapture(e.pointerId)) return; const d=dirAt(e); if(d!==padDir) nextMove=0; padDir=d; });
+for(const ev of ['pointerup','pointercancel','lostpointercapture']) pad.addEventListener(ev,()=>{ padDir=0; });
+function pressA(){ if(pages.length||status==='wait_click') confirmKey(); else actReq=1; }
+$('A').addEventListener('pointerdown',e=>{ e.preventDefault(); pressA(); });
+$('B').addEventListener('pointerdown',e=>{ e.preventDefault(); if(scene&&!pages.length) extraKey=66; });   // B = 大招
+window.openMenuKey=()=>{ if(scene&&!pages.length) menuReq=1; };   // M = 菜单
+const DIRS={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40};
+window.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT') return;
+  if(DIRS[e.code]){ e.preventDefault(); const d=DIRS[e.code]; if(!kbDirs.includes(d)){ kbDirs.push(d); nextMove=0; } }
+  else if(!e.repeat&&(e.code==='Enter'||e.code==='Space'||e.code==='KeyZ')){ e.preventDefault(); pressA(); }
+  else if(!e.repeat&&(e.code==='Escape'||e.code==='KeyX'||e.code==='KeyM')){ if(scene&&!pages.length) menuReq=1; }
+  else if(!e.repeat&&e.code==='KeyB'){ if(scene&&!pages.length) extraKey=66; }
+  else if(!e.repeat&&e.code==='KeyB'){ if(scene&&!pages.length) extraKey=66; } });
+window.addEventListener('keyup',e=>{ const d=DIRS[e.code]; if(d) kbDirs=kbDirs.filter(x=>x!==d); });
+
+window.dumpVars=()=>{ if(!vm){ log('[VARS] vm 未就绪'); return; }
+  const names=['現在のMAP位置','キャラ1名前','キャラ2名前','キャラ3名前','妖精レベル','回復量','主人公HP','主人公HPMAX','主人公死亡フラグ','主人公体力回復表示振り分け変数'];
+  const out={}; for(const n of names){ try{ out[n]=vm.session_var(n); }catch(e){ out[n]='ERR '+e; } }
+  log('[VARS] '+JSON.stringify(out));
+  const o=fetchObjs()||{}; const hit=[];
+  for(const id in o){ const nm=o[id]&&o[id].PR_NAME; if(typeof nm==='string'&&/敵|回復表示|ゲージ|削除|モンスター/.test(nm)) hit.push(nm+(o[id].PR_VISIBLE===false?'(hidden)':'')); }
+  log('[VARS] 相关对象 '+hit.length+' 个: '+hit.join(', ')); };
+window.dumpScene=()=>{ if(!vm){ log('[DUMP] vm 未就绪'); return; } const o=fetchObjs()||{};
+  log('[DUMP] 对象数='+Object.keys(o).length+'\n'+Object.entries(o).map(([id,p])=>`${id}|vis=${p.PR_VISIBLE}|x=${p.PR_LEFT}|y=${p.PR_TOP}|pri=${p.PR_PRIORITY}|min/max/val=${p.PR_MIN}/${p.PR_MAX}/${p.PR_VALUE}|txt=${p.PR_TEXT}|src=${typeof p.PR_SOURCE==='string'?p.PR_SOURCE.split('\\').slice(-2).join('\\'):''}`).join('\n')); };
+// 把本次运行中「资源清单里没有」的图片路径复制出来，每行一个，可直接给 tools/export_assets.py --list 使用
+window.copyMissing=async()=>{ const v=Array.from(missingAssets).join('\n'), s=$('cs'); if(!v){ s.textContent='没有缺失资源'; return; }
+  try{ let ok=false; if(navigator.clipboard&&navigator.clipboard.writeText){ try{ await navigator.clipboard.writeText(v); ok=true; }catch(_){} }
+    if(!ok){ const a=document.createElement('textarea'); a.value=v; a.style.cssText='position:fixed;left:-9999px'; document.body.appendChild(a); a.select(); ok=document.execCommand('copy'); a.remove(); }
+    s.textContent=ok?`已复制 ${missingAssets.size} 条缺失资源`:'复制失败'; log('缺失资源清单:\n'+v); }catch(e){ s.textContent='复制失败'; } };
+window.copyLogs=async()=>{ const v=hist.join('\n'), s=$('cs'); if(!v.trim()){ s.textContent='日志为空'; return; }
+  try{ let ok=false; if(navigator.clipboard&&navigator.clipboard.writeText){ try{ await navigator.clipboard.writeText(v); ok=true; }catch(_){} }
+    if(!ok){ const a=document.createElement('textarea'); a.value=v; a.style.cssText='position:fixed;left:-9999px'; document.body.appendChild(a); a.select(); ok=document.execCommand('copy'); a.remove(); }
+    s.textContent=ok?`已复制 ${v.length} 字符`:'复制失败'; }catch(e){ s.textContent='复制失败'; } };
+</script></body></html>

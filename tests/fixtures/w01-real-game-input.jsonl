@@ -1,0 +1,5 @@
+{"when_status":"need_choice","action":"choose","value":"はじめから","once":true}
+{"when_status":"wait_click","action":"advance_dialogue","once":false}
+{"when_status":"need_input","action":"submit_input","value":"みらい","once":true}
+{"when_status":"waiting_time","action":"advance_time","dt_ms":6000,"once":false}
+{"when_status":"max_steps","page":"000002A1.lsb","action":"key_state","key_code":39,"down":false,"push":true,"once":true}

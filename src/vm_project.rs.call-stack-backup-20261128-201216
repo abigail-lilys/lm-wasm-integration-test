@@ -1,0 +1,883 @@
+use crate::lsb::{CommandFieldValue, CommandType, LsbScript, OpeDataType, ParamValue};
+use crate::vm_ir::{VmIrError, VmPc, VmProgram};
+
+use std::collections::HashMap;
+use std::fmt;
+
+/// 一个完整页面及其 VM 程序。
+#[derive(Debug, Clone)]
+pub struct VmPage {
+    /// VFF 中的原始完整页面路径，使用 CP932 编码。
+    pub path: Vec<u8>,
+
+    /// 从 VFF Unicode 路径提取 basename 后，再编码为 CP932。
+    /// 不允许从 path 的 CP932 字节中自行截取。
+    pub basename: Vec<u8>,
+
+    pub program: VmProgram,
+}
+
+/// 多脚本项目。
+///
+/// page_index 使用完整 CP932 路径作为 key。
+/// 不使用 basename 回退，避免同名页面跳错。
+#[derive(Debug, Clone)]
+pub struct VmProject {
+    pages: Vec<VmPage>,
+    page_index: HashMap<Vec<u8>, usize>,
+}
+
+impl VmProject {
+    /// 兼容入口：适用于 path 本身就是 basename 的平面项目。
+    ///
+    /// 有目录层级的 VFF 项目应使用 from_scripts_with_basenames，
+    /// 显式传入从原始 Unicode 路径提取的 basename。
+    pub fn from_scripts(scripts: Vec<(Vec<u8>, LsbScript)>) -> Result<Self, VmProjectError> {
+        let scripts = scripts
+            .into_iter()
+            .map(|(path, script)| (path.clone(), path, script))
+            .collect();
+
+        Self::from_scripts_with_basenames(scripts)
+    }
+
+    /// 从多个已解析的 LSB 脚本构建项目。
+    ///
+    /// 每项为：
+    /// (完整 VFF 路径 CP932 bytes, basename CP932 bytes, LsbScript)
+    pub fn from_scripts_with_basenames(
+        scripts: Vec<(Vec<u8>, Vec<u8>, LsbScript)>,
+    ) -> Result<Self, VmProjectError> {
+        let mut pages = Vec::with_capacity(scripts.len());
+        let mut page_index = HashMap::with_capacity(scripts.len());
+
+        for (path, basename, script) in scripts {
+            if path.is_empty() {
+                return Err(VmProjectError("empty page path".to_string()));
+            }
+
+            if basename.is_empty() {
+                return Err(VmProjectError(format!(
+                    "empty page basename: {}",
+                    hex_bytes(&path)
+                )));
+            }
+
+            if page_index.contains_key(&path) {
+                return Err(VmProjectError(format!(
+                    "duplicate page path: {}",
+                    hex_bytes(&path)
+                )));
+            }
+
+            let commands = script.parse_commands().map_err(|e| {
+                VmProjectError(format!(
+                    "failed to parse commands for {}: {}",
+                    hex_bytes(&path),
+                    e
+                ))
+            })?;
+
+            let program = VmProgram::from_commands(script.version, script.flags, &commands)
+                .map_err(|e| {
+                    VmProjectError(format!(
+                        "failed to build VM IR for {}: {}",
+                        hex_bytes(&path),
+                        e
+                    ))
+                })?;
+
+            let index = pages.len();
+            page_index.insert(path.clone(), index);
+
+            pages.push(VmPage {
+                path,
+                basename,
+                program,
+            });
+        }
+
+        Ok(Self { pages, page_index })
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn page(&self, index: usize) -> Option<&VmPage> {
+        self.pages.get(index)
+    }
+
+    pub fn find_page(&self, path: &[u8]) -> Option<usize> {
+        self.page_index.get(path).copied()
+    }
+
+    /// 按 LiveMaker Jump 的 Page 字段解析目标。
+    ///
+    /// 解析优先级：
+    /// 1. Page 等于当前页面 basename：本地跳转。
+    /// 2. Page 等于项目完整路径：精确路径匹配。
+    /// 3. Page 等于某个 basename：仅在候选唯一时匹配。
+    ///
+    /// 不在 CP932 字节中拆分路径，避免 Shift-JIS 尾字节误判。
+    pub fn resolve_jump_target(&self, current_page: usize, target: &[u8]) -> Result<usize, String> {
+        let current = self
+            .pages
+            .get(current_page)
+            .ok_or_else(|| format!("current page index out of range: {}", current_page))?;
+
+        // LiveMaker 本地 Jump 使用当前页面名。
+        if current.basename == target {
+            return Ok(current_page);
+        }
+
+        // 完整 VFF 路径精确匹配。
+        if let Some(index) = self.find_page(target) {
+            return Ok(index);
+        }
+
+        // Page 只有 basename 时，必须保证唯一。
+        let candidates: Vec<usize> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| {
+                if page.basename == target {
+                    Some(index)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        match candidates.as_slice() {
+            [only] => Ok(*only),
+            [] => Err(format!("Jump target not found: {}", hex_bytes(target))),
+            many => {
+                let paths = many
+                    .iter()
+                    .map(|index| hex_bytes(&self.pages[*index].path))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                Err(format!(
+                    "ambiguous Jump basename {}: candidates [{}]",
+                    hex_bytes(target),
+                    paths
+                ))
+            }
+        }
+    }
+
+    pub fn pages(&self) -> &[VmPage] {
+        &self.pages
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VmProjectError(pub String);
+
+impl fmt::Display for VmProjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "VM project error: {}", self.0)
+    }
+}
+
+impl std::error::Error for VmProjectError {}
+
+impl From<VmIrError> for VmProjectError {
+    fn from(value: VmIrError) -> Self {
+        Self(value.to_string())
+    }
+}
+
+/// 项目 Runtime 状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectVmStatus {
+    Ready,
+    Running,
+    Blocked,
+    Halted,
+}
+
+/// Jump Calc 的第一版识别结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JumpCondition {
+    False,
+    True,
+    Unsupported,
+}
+
+/// 项目 Runtime 的单步结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectStepOutcome {
+    Executed {
+        page: usize,
+        pc: VmPc,
+        command_type: CommandType,
+    },
+
+    JumpedLocal {
+        page: usize,
+        from: VmPc,
+        to: VmPc,
+    },
+
+    JumpedPage {
+        from_page: usize,
+        from: VmPc,
+        to_page: usize,
+        target: VmPc,
+    },
+
+    Blocked {
+        reason: String,
+    },
+
+    Halted,
+}
+
+/// 批量执行报告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRunReport {
+    pub executed: usize,
+    pub status: ProjectVmStatus,
+    pub page: Option<usize>,
+    pub next_pc: Option<VmPc>,
+    pub blocked_reason: Option<String>,
+}
+
+/// 多页面 VM Runtime。
+#[derive(Debug, Clone)]
+pub struct VmProjectRuntime {
+    project: VmProject,
+    current_page: usize,
+    pc: VmPc,
+    status: ProjectVmStatus,
+    total_executed: u64,
+    blocked_reason: Option<String>,
+}
+
+impl VmProjectRuntime {
+    /// 从项目和入口页面创建 Runtime。
+    pub fn new(project: VmProject, entry_page: &[u8]) -> Result<Self, VmProjectError> {
+        let page = project.find_page(entry_page).ok_or_else(|| {
+            VmProjectError(format!("entry page not found: {}", hex_bytes(entry_page)))
+        })?;
+
+        let program = &project.pages[page].program;
+
+        let status = if program.instruction_count() == 0 {
+            ProjectVmStatus::Halted
+        } else {
+            ProjectVmStatus::Ready
+        };
+
+        Ok(Self {
+            project,
+            current_page: page,
+            pc: VmPc(0),
+            status,
+            total_executed: 0,
+            blocked_reason: None,
+        })
+    }
+
+    /// 从指定页面和 PC 创建 Runtime。
+    ///
+    /// 用于断点恢复、测试指定指令以及从存档位置继续执行。
+    /// start_pc 必须指向页面中的有效指令。
+    pub fn new_at(
+        project: VmProject,
+        entry_page: &[u8],
+        start_pc: usize,
+    ) -> Result<Self, VmProjectError> {
+        let page = project.find_page(entry_page).ok_or_else(|| {
+            VmProjectError(format!("entry page not found: {}", hex_bytes(entry_page)))
+        })?;
+
+        let program = &project.pages[page].program;
+        let instruction_count = program.instruction_count();
+
+        if start_pc >= instruction_count {
+            return Err(VmProjectError(format!(
+                "entry PC out of range: page={} pc={} instruction_count={}",
+                hex_bytes(entry_page),
+                start_pc,
+                instruction_count
+            )));
+        }
+
+        Ok(Self {
+            project,
+            current_page: page,
+            pc: VmPc(start_pc),
+            status: ProjectVmStatus::Ready,
+            total_executed: 0,
+            blocked_reason: None,
+        })
+    }
+
+    pub fn status(&self) -> ProjectVmStatus {
+        self.status
+    }
+
+    pub fn current_page_index(&self) -> Option<usize> {
+        if self.status == ProjectVmStatus::Halted {
+            None
+        } else {
+            Some(self.current_page)
+        }
+    }
+
+    pub fn current_page_path(&self) -> Option<&[u8]> {
+        if self.status == ProjectVmStatus::Halted {
+            return None;
+        }
+
+        self.project
+            .page(self.current_page)
+            .map(|page| page.path.as_slice())
+    }
+
+    pub fn pc(&self) -> Option<VmPc> {
+        if matches!(
+            self.status,
+            ProjectVmStatus::Halted | ProjectVmStatus::Blocked
+        ) {
+            None
+        } else {
+            Some(self.pc)
+        }
+    }
+
+    pub fn total_executed(&self) -> u64 {
+        self.total_executed
+    }
+
+    pub fn project(&self) -> &VmProject {
+        &self.project
+    }
+
+    pub fn blocked_reason(&self) -> Option<&str> {
+        self.blocked_reason.as_deref()
+    }
+
+    fn block(&mut self, reason: String) -> ProjectStepOutcome {
+        self.status = ProjectVmStatus::Blocked;
+        self.blocked_reason = Some(reason.clone());
+
+        ProjectStepOutcome::Blocked { reason }
+    }
+
+    fn advance_sequential(&mut self, page: usize) {
+        let count = self.project.pages[page].program.instruction_count();
+
+        let next = self.pc.0.saturating_add(1);
+
+        if next >= count {
+            self.status = ProjectVmStatus::Halted;
+        } else {
+            self.pc = VmPc(next);
+            self.status = ProjectVmStatus::Running;
+        }
+    }
+
+    /// 执行一条指令。
+    ///
+    /// 当前只实现：
+    /// - 普通指令顺序推进
+    /// - Jump Calc=0
+    /// - Jump Calc=1
+    /// - 本地 Jump
+    /// - 跨页面 Jump
+    ///
+    /// 未识别的条件表达式会阻塞，不会猜测执行分支。
+    pub fn step(&mut self) -> ProjectStepOutcome {
+        if self.status == ProjectVmStatus::Halted {
+            return ProjectStepOutcome::Halted;
+        }
+
+        if self.status == ProjectVmStatus::Blocked {
+            return ProjectStepOutcome::Blocked {
+                reason: self
+                    .blocked_reason
+                    .clone()
+                    .unwrap_or_else(|| "runtime blocked".to_string()),
+            };
+        }
+
+        let page_index = self.current_page;
+        let executed_pc = self.pc;
+
+        let instruction = match self.project.pages[page_index].program.instruction(self.pc) {
+            Some(instruction) => instruction.clone(),
+            None => {
+                self.status = ProjectVmStatus::Halted;
+                return ProjectStepOutcome::Halted;
+            }
+        };
+
+        let command_type = instruction.header.command_type.clone();
+
+        if command_type == CommandType::Jump {
+            return self.execute_jump(page_index, executed_pc, &instruction.fields);
+        }
+
+        self.total_executed = self.total_executed.saturating_add(1);
+
+        self.advance_sequential(page_index);
+
+        ProjectStepOutcome::Executed {
+            page: page_index,
+            pc: executed_pc,
+            command_type,
+        }
+    }
+
+    fn execute_jump(
+        &mut self,
+        from_page: usize,
+        from_pc: VmPc,
+        fields: &[crate::lsb::CommandField],
+    ) -> ProjectStepOutcome {
+        let mut target_path: Option<Vec<u8>> = None;
+        let mut target_label: Option<u32> = None;
+        let mut calc: Option<&crate::lsb::LiveParser> = None;
+
+        for field in fields {
+            match (field.name, &field.value) {
+                ("Page", CommandFieldValue::Bytes(value)) => {
+                    target_path = Some(value.clone());
+                }
+                ("Label", CommandFieldValue::U32(value)) => {
+                    target_label = Some(*value);
+                }
+                ("Calc", CommandFieldValue::LiveParser(value)) => {
+                    calc = Some(value);
+                }
+                _ => {}
+            }
+        }
+
+        let target_path = match target_path {
+            Some(value) => value,
+            None => {
+                return self.block("Jump command has no valid Page field".to_string());
+            }
+        };
+
+        let target_label = match target_label {
+            Some(value) => value,
+            None => {
+                return self.block("Jump command has no valid Label field".to_string());
+            }
+        };
+
+        let calc = match calc {
+            Some(value) => value,
+            None => {
+                return self.block("Jump command has no valid Calc field".to_string());
+            }
+        };
+
+        match classify_jump_condition(calc) {
+            JumpCondition::False => {
+                self.total_executed = self.total_executed.saturating_add(1);
+
+                self.advance_sequential(from_page);
+
+                ProjectStepOutcome::Executed {
+                    page: from_page,
+                    pc: from_pc,
+                    command_type: CommandType::Jump,
+                }
+            }
+
+            JumpCondition::Unsupported => self.block(format!(
+                "unsupported Jump condition at page {} PC {}",
+                from_page, from_pc.0
+            )),
+
+            JumpCondition::True => {
+                let to_page = match self.project.resolve_jump_target(from_page, &target_path) {
+                    Ok(index) => index,
+                    Err(reason) => {
+                        return self.block(reason);
+                    }
+                };
+
+                let target = match usize::try_from(target_label) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return self
+                            .block(format!("Jump label cannot fit usize: {}", target_label));
+                    }
+                };
+
+                let target_program = &self.project.pages[to_page].program;
+
+                if target >= target_program.instruction_count() {
+                    return self.block(format!(
+                        "Jump target label out of range: page={} label={} instruction_count={}",
+                        hex_bytes(&target_path),
+                        target,
+                        target_program.instruction_count()
+                    ));
+                }
+
+                self.total_executed = self.total_executed.saturating_add(1);
+
+                self.current_page = to_page;
+                self.pc = VmPc(target);
+                self.status = ProjectVmStatus::Running;
+
+                if from_page == to_page {
+                    ProjectStepOutcome::JumpedLocal {
+                        page: from_page,
+                        from: from_pc,
+                        to: VmPc(target),
+                    }
+                } else {
+                    ProjectStepOutcome::JumpedPage {
+                        from_page,
+                        from: from_pc,
+                        to_page,
+                        target: VmPc(target),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 最多执行 max_steps 条指令。
+    pub fn run_steps(&mut self, max_steps: usize) -> ProjectRunReport {
+        let mut executed = 0usize;
+
+        while executed < max_steps {
+            match self.step() {
+                ProjectStepOutcome::Executed { .. }
+                | ProjectStepOutcome::JumpedLocal { .. }
+                | ProjectStepOutcome::JumpedPage { .. } => {
+                    executed += 1;
+                }
+
+                ProjectStepOutcome::Blocked { .. } | ProjectStepOutcome::Halted => break,
+            }
+        }
+
+        ProjectRunReport {
+            executed,
+            status: self.status,
+            page: self.current_page_index(),
+            next_pc: self.pc(),
+            blocked_reason: self.blocked_reason.clone(),
+        }
+    }
+}
+
+/// 只识别已经从真实 LSB 样本确认的常量 Calc 结构：
+///
+/// LiveParser:
+///   one OpeData
+///     type = To
+///     name = "____arg"
+///     operands = [Flag(0 or 1)]
+fn classify_jump_condition(calc: &crate::lsb::LiveParser) -> JumpCondition {
+    if calc.entries.len() != 1 {
+        return JumpCondition::Unsupported;
+    }
+
+    let entry = &calc.entries[0];
+
+    if entry.type_id != OpeDataType::To as u8 {
+        return JumpCondition::Unsupported;
+    }
+
+    if entry.name != b"____arg" {
+        return JumpCondition::Unsupported;
+    }
+
+    if entry.operands.len() != 1 {
+        return JumpCondition::Unsupported;
+    }
+
+    match &entry.operands[0].value {
+        ParamValue::Flag(0) => JumpCondition::False,
+        ParamValue::Flag(1) => JumpCondition::True,
+        _ => JumpCondition::Unsupported,
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lsb::{Command, CommandField, CommandHeader, LiveParser, OpeData, Param};
+
+    fn make_command(
+        command_type: CommandType,
+        start: usize,
+        end: usize,
+        fields: Vec<CommandField>,
+    ) -> Command {
+        Command {
+            header: CommandHeader {
+                type_id: command_type.clone() as u8,
+                command_type,
+                indent: 0,
+                mute: 0,
+                not_update: 0,
+                line_no: 1,
+            },
+            fields,
+            start_offset: start,
+            end_offset: end,
+        }
+    }
+
+    fn make_jump(page: &[u8], label: u32, flag: u8, start: usize) -> Command {
+        let calc = LiveParser {
+            entries: vec![OpeData {
+                type_id: OpeDataType::To as u8,
+                name: b"____arg".to_vec(),
+                func: None,
+                operands: vec![Param {
+                    type_id: 3,
+                    value: ParamValue::Flag(flag),
+                }],
+            }],
+        };
+
+        make_command(
+            CommandType::Jump,
+            start,
+            start + 11,
+            vec![
+                CommandField {
+                    name: "Page",
+                    value: CommandFieldValue::Bytes(page.to_vec()),
+                },
+                CommandField {
+                    name: "Label",
+                    value: CommandFieldValue::U32(label),
+                },
+                CommandField {
+                    name: "Calc",
+                    value: CommandFieldValue::LiveParser(calc),
+                },
+            ],
+        )
+    }
+
+    fn make_program(commands: Vec<Command>) -> VmProgram {
+        VmProgram::from_commands(117, 0, &commands).unwrap()
+    }
+
+    fn make_project() -> VmProject {
+        let page_a = b"folder\\a.lsb".to_vec();
+        let page_b = b"folder\\b.lsb".to_vec();
+
+        let a = make_program(vec![
+            make_jump(&page_a, 2, 1, 0),
+            make_command(CommandType::Label, 11, 22, vec![]),
+            make_command(CommandType::Exit, 22, 33, vec![]),
+        ]);
+
+        let b = make_program(vec![
+            make_command(CommandType::Label, 0, 11, vec![]),
+            make_command(CommandType::Exit, 11, 22, vec![]),
+        ]);
+
+        VmProject {
+            pages: vec![
+                VmPage {
+                    path: page_a.clone(),
+                    basename: page_a.clone(),
+                    program: a,
+                },
+                VmPage {
+                    path: page_b.clone(),
+                    basename: page_b,
+                    program: b,
+                },
+            ],
+            page_index: HashMap::from([(page_a, 0), (b"folder\\b.lsb".to_vec(), 1)]),
+        }
+    }
+
+    #[test]
+    fn resolves_full_page_path() {
+        let project = make_project();
+
+        assert_eq!(project.find_page(b"folder\\a.lsb"), Some(0));
+
+        assert_eq!(project.find_page(b"a.lsb"), None);
+    }
+
+    #[test]
+    fn executes_local_jump() {
+        let project = make_project();
+        let mut runtime = VmProjectRuntime::new(project, b"folder\\a.lsb").unwrap();
+
+        assert_eq!(
+            runtime.step(),
+            ProjectStepOutcome::JumpedLocal {
+                page: 0,
+                from: VmPc(0),
+                to: VmPc(2),
+            }
+        );
+
+        assert_eq!(runtime.pc(), Some(VmPc(2)));
+        assert_eq!(runtime.total_executed(), 1);
+    }
+
+    #[test]
+    fn executes_cross_page_jump() {
+        let page_a = b"folder\\a.lsb".to_vec();
+        let page_b = b"folder\\b.lsb".to_vec();
+
+        let a = make_program(vec![make_jump(&page_b, 1, 1, 0)]);
+
+        let b = make_program(vec![
+            make_command(CommandType::Label, 0, 11, vec![]),
+            make_command(CommandType::Exit, 11, 22, vec![]),
+        ]);
+
+        let project = VmProject {
+            pages: vec![
+                VmPage {
+                    path: page_a.clone(),
+                    basename: page_a.clone(),
+                    program: a,
+                },
+                VmPage {
+                    path: page_b.clone(),
+                    basename: page_b.clone(),
+                    program: b,
+                },
+            ],
+            page_index: HashMap::from([(page_a.clone(), 0), (page_b.clone(), 1)]),
+        };
+
+        let mut runtime = VmProjectRuntime::new(project, &page_a).unwrap();
+
+        assert_eq!(
+            runtime.step(),
+            ProjectStepOutcome::JumpedPage {
+                from_page: 0,
+                from: VmPc(0),
+                to_page: 1,
+                target: VmPc(1),
+            }
+        );
+
+        assert_eq!(runtime.current_page_index(), Some(1));
+        assert_eq!(runtime.pc(), Some(VmPc(1)));
+    }
+
+    #[test]
+    fn false_jump_falls_through() {
+        let page = b"folder\\a.lsb".to_vec();
+
+        let program = make_program(vec![
+            make_jump(&page, 2, 0, 0),
+            make_command(CommandType::Exit, 11, 22, vec![]),
+            make_command(CommandType::Exit, 22, 33, vec![]),
+        ]);
+
+        let project = VmProject {
+            pages: vec![VmPage {
+                path: page.clone(),
+                basename: page.clone(),
+                program,
+            }],
+            page_index: HashMap::from([(page.clone(), 0)]),
+        };
+
+        let mut runtime = VmProjectRuntime::new(project, &page).unwrap();
+
+        assert!(matches!(
+            runtime.step(),
+            ProjectStepOutcome::Executed { pc: VmPc(0), .. }
+        ));
+
+        assert_eq!(runtime.pc(), Some(VmPc(1)));
+    }
+
+    #[test]
+    fn unsupported_condition_blocks_without_advancing() {
+        let page = b"folder\\a.lsb".to_vec();
+
+        let calc = LiveParser { entries: vec![] };
+
+        let program = make_program(vec![
+            make_command(
+                CommandType::Jump,
+                0,
+                11,
+                vec![
+                    CommandField {
+                        name: "Page",
+                        value: CommandFieldValue::Bytes(page.clone()),
+                    },
+                    CommandField {
+                        name: "Label",
+                        value: CommandFieldValue::U32(1),
+                    },
+                    CommandField {
+                        name: "Calc",
+                        value: CommandFieldValue::LiveParser(calc),
+                    },
+                ],
+            ),
+            make_command(CommandType::Exit, 11, 22, vec![]),
+        ]);
+
+        let project = VmProject {
+            pages: vec![VmPage {
+                path: page.clone(),
+                basename: page.clone(),
+                program,
+            }],
+            page_index: HashMap::from([(page.clone(), 0)]),
+        };
+
+        let mut runtime = VmProjectRuntime::new(project, &page).unwrap();
+
+        assert!(matches!(runtime.step(), ProjectStepOutcome::Blocked { .. }));
+
+        assert_eq!(runtime.status(), ProjectVmStatus::Blocked);
+        assert_eq!(runtime.total_executed(), 0);
+    }
+
+    #[test]
+    fn rejects_invalid_jump_label() {
+        let page = b"folder\\a.lsb".to_vec();
+
+        let program = make_program(vec![make_jump(&page, 99, 1, 0)]);
+
+        let project = VmProject {
+            pages: vec![VmPage {
+                path: page.clone(),
+                basename: page.clone(),
+                program,
+            }],
+            page_index: HashMap::from([(page.clone(), 0)]),
+        };
+
+        let mut runtime = VmProjectRuntime::new(project, &page).unwrap();
+
+        assert!(matches!(runtime.step(), ProjectStepOutcome::Blocked { .. }));
+
+        assert_eq!(runtime.total_executed(), 0);
+    }
+}
