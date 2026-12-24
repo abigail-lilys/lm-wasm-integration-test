@@ -34,3 +34,16 @@
 
 ## 许可证提醒
 CrySirror 的 `crysirror-livemaker` 为 GPL-3.0-or-later。移植其行为/代码前确认你的项目许可证兼容，并在文件头注明来源。
+
+## 宿主层规则（2026-12 起）
+- “禁止按游戏名/文件名分支”同样适用于 `index.html` 和 `tools/`。
+- VM 决定画什么、画在哪（`render_list()`），网页只负责照着画。新画法规则写进 `vm_eval.rs` 并带单测。
+- 修 bug 前先说清缺的是哪条引擎规则；找不到依据标 E，并让用户在电脑原版上核对。
+- 现状与待办见 `docs/host-compose-matrix.md`。
+
+## 构建与验收
+```
+python3 tools/prepare.py <游戏 exe>   # 内部的 export_assets 必须带 --frame-files，否则多帧图静止
+cargo test --release                  # 全部通过才算（缺 rustdoc 的环境里文档测试会报错）
+bash tools/build_wasm.sh && python3 -m http.server 8080
+```

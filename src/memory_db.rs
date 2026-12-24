@@ -245,7 +245,26 @@ pub fn get_file(path: &[u8]) -> Option<Vec<u8>> {
     result
 }
 
+thread_local!(static FILE_REVISION: std::cell::Cell<u32> = std::cell::Cell::new(0));
+
+/// 虚拟文件每写入一次加 1，宿主据此丢弃旧的图片缓存。
+pub fn file_revision() -> u32 {
+    FILE_REVISION.with(|r| r.get())
+}
+
+thread_local!(static CINEMA_LENGTHS: std::cell::RefCell<std::collections::HashMap<Vec<u8>, u64>> = Default::default());
+
+/// 宿主注入动画总帧数（60 帧/秒）。
+pub fn set_cinema_length(source: &[u8], frames: u64) {
+    CINEMA_LENGTHS.with(|m| m.borrow_mut().insert(normalize_path(source), frames));
+}
+
+pub fn get_cinema_length(source: &[u8]) -> Option<u64> {
+    CINEMA_LENGTHS.with(|m| m.borrow().get(&normalize_path(source)).copied())
+}
+
 pub fn add_file(path: &[u8], data: &[u8]) {
+    FILE_REVISION.with(|r| r.set(r.get().wrapping_add(1)));
     DB.with(|d| {
         d.borrow_mut()
             .files
@@ -1782,5 +1801,15 @@ mod db_batch1_memory_tests {
         assert_eq!(db_record_count(None), -1);
         assert!(file_exists(b"keep-file.txt"));
         reset_tables();
+    }
+}
+
+#[cfg(test)]
+mod file_revision_tests {
+    #[test]
+    fn add_file_bumps_revision() {
+        let before = super::file_revision();
+        super::add_file(b"mem:rev_test.gal", b"x");
+        assert_eq!(super::file_revision(), before + 1);
     }
 }

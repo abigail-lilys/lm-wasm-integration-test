@@ -1010,6 +1010,34 @@ impl LmVm {
         Ok(())
     }
 
+    /// 读取脚本写出的虚拟文件（如 "mem:__workscr.gal"）；不存在返回 None。
+    pub fn virtual_file(&self, path: &str) -> Option<Vec<u8>> {
+        let p = enc(path);
+        // 先查存在性：get_file 会把缺失路径记进“待注入”清单。
+        crate::memory_db::file_exists(&p).then(|| crate::memory_db::get_file(&p)).flatten()
+    }
+
+    pub fn set_cinema_length(&self, source: &str, frames: u32) {
+        crate::memory_db::set_cinema_length(&enc(source), frames as u64);
+    }
+
+    /// 动画当前帧；-1 = VM 没在计时，-2 = 对象已删除。
+    pub fn cinema_position(&self, name: &str) -> i32 {
+        self.session
+            .as_ref()
+            .map_or(-1, |s| s.rt.cinema_position(&enc(name)) as i32)
+    }
+
+    pub fn gauges_active(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.rt.eval_context().gauges_active())
+    }
+
+    pub fn file_revision(&self) -> u32 {
+        crate::memory_db::file_revision()
+    }
+
     /// 完成当前 SelectOpenFile / SelectSaveFile / SelectDirectory 请求。传入 None 表示取消；
     /// Some(path) 使用 Unicode 路径输入，边界处编码为游戏所需的 CP932。
     pub fn complete_file_dialog(&mut self, selected_path: Option<String>) -> Result<(), String> {
@@ -1452,6 +1480,26 @@ impl LmVm {
             }),
         );
         Ok(())
+    }
+
+    /// primary 屏绘制列表 JSON：[{name, kind, alpha, priority}]，从后到前。
+    pub fn render_list(&self) -> Result<String, String> {
+        let s = self
+            .session
+            .as_ref()
+            .ok_or_else(|| "session not started".to_string())?;
+        let items: Vec<JsonValue> = s
+            .rt
+            .eval_context()
+            .render_list()
+            .iter()
+            .map(|i| {
+                serde_json::json!({"name": sj(&i.name), "kind": i.kind,
+                    "alpha": i.alpha, "priority": i.priority, "x": i.x, "y": i.y, "parts": i.parts,
+                    "repeat": i.repeat, "autoscrap": i.autoscrap, "fill": i.fill, "tf": i.transform, "br": i.brightness})
+            })
+            .collect();
+        serde_json::to_string(&items).map_err(|e| e.to_string())
     }
 
     pub fn session_objects(&self) -> Result<String, String> {

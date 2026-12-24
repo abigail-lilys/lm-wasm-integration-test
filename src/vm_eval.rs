@@ -362,6 +362,29 @@ struct VariableBackup {
     value: EvalValue,
 }
 
+/// 绘制列表的一项；列表顺序即绘制顺序（从后到前）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderItem {
+    pub name: Vec<u8>,
+    pub kind: u8,
+    /// 父链相乘后的不透明度。
+    pub alpha: u8,
+    pub priority: i64,
+    /// 屏幕坐标（画面左上角）。
+    pub x: i64,
+    pub y: i64,
+    /// 量表条带 [目标x,y,宽,高, 源x,y,宽,高]；非量表或图片尺寸未知时为 None。
+    pub parts: Option<Vec<[i64; 8]>>,
+    pub repeat: bool,
+    pub autoscrap: bool,
+    /// BoxNew：[宽, 高, 填充色, 边框宽, 边框色]；颜色为 $BBGGRR，-1 = 不填充。
+    pub fill: Option<[i64; 5]>,
+    /// 有缩放/旋转时：[轴心屏幕x, y, 图内轴心x, y, 缩放x, y, 弧度]。
+    pub transform: Option<[f64; 7]>,
+    /// 图片亮度，255 = 原样。
+    pub brightness: u8,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ObjectMeta {
     serial: u32,
@@ -396,6 +419,8 @@ pub struct EvalContext {
     variable_stack: Vec<Vec<VariableBackup>>,
     /// AssignTemp 绑定的目标（变量名 + 下标）。`@Temp` 的读写重定向到它（CrySirror temp_target）。
     temp_target: Option<(Vec<u8>, Vec<usize>)>,
+    /// GaugeNew 的动画状态。
+    gauges: HashMap<Vec<u8>, crate::gauge::Gauge>,
 }
 
 impl EvalContext {
@@ -574,6 +599,318 @@ impl EvalContext {
         out
     }
 
+    fn render_int(&self, name: &[u8], property: u8, default: i64) -> i64 {
+        // CrySirror Value::as_int：浮点截断，字符串解析失败为 0。
+        self.get_object_property_explicit(name, property)
+            .map(db_set_rec_no_value_to_int)
+            .unwrap_or(default)
+    }
+
+    fn render_flag(&self, name: &[u8], property: u8) -> bool {
+        self.get_object_property_explicit(name, property)
+            .is_some_and(EvalValue::truthy)
+    }
+
+    /// FLOATZOOMX/Y；本 VM 尚未做属性规范化，只设过 ZOOMX/Y 时按 /256 换算。
+    fn render_zoom(&self, name: &[u8], axis: usize) -> f64 {
+        match self.get_object_property_explicit(name, [168, 169][axis]) {
+            Some(EvalValue::Float(v)) => *v,
+            Some(EvalValue::Float80(raw)) => float80_to_f64(raw),
+            Some(v) => db_set_rec_no_value_to_int(v) as f64,
+            None => self.render_int(name, [7, 132][axis], 256) as f64 / 256.0,
+        }
+    }
+
+    /// Img/Button/Tile 的原图尺寸。
+    fn render_picture(&self, name: &[u8]) -> Option<[i64; 2]> {
+        if !matches!(self.object_meta[name].kind, 9 | 0x1E | 0x32) {
+            return None;
+        }
+        match self.get_object_property_explicit(name, PR_SOURCE) {
+            Some(EvalValue::String(source)) => {
+                crate::memory_db::get_image_size(source).map(|(w, h)| [w, h])
+            }
+            _ => None,
+        }
+    }
+
+    fn render_size(&self, name: &[u8], axis: usize) -> i64 {
+        let explicit = self.render_int(name, [5, 6][axis], 0);
+        match self.render_picture(name) {
+            Some(pic) if explicit == 0 => {
+                ((pic[axis] as f64 * self.render_zoom(name, axis)) as i64).max(1)
+            }
+            _ => explicit,
+        }
+    }
+
+    /// 原版盒子定位 0x17451C/0x1747CC（CrySirror vm.rs `box_axis`），Tile 为 0x12EC10。
+    fn render_box_axis(&self, name: &[u8], parent: Option<&[u8]>, base: i64, axis: usize) -> i64 {
+        let kind = self.object_meta[name].kind;
+        let left = self.render_int(name, [3, 4][axis], 0);
+        if kind == 0x32 {
+            return base.saturating_add(left);
+        }
+        let offset = self.render_int(name, [13, 14][axis], 0);
+        let plus = self.render_int(name, [159, 160][axis], 0);
+        let own = self.render_picture(name);
+        let flip = self.render_flag(name, [111, 112][axis]) && own.is_some();
+        let zoom256 = |n: &[u8]| {
+            if matches!(self.object_meta[n].kind, 9 | 0x1E | 0x32 | 0x18 | 0x25) {
+                (self.render_zoom(n, axis) * 256.0).trunc() as i64
+            } else {
+                256
+            }
+        };
+        let z = zoom256(name);
+        let poszoomed = self.render_flag(name, 100) && !self.render_rotated(name);
+        // POSZOOMED 且父对象是同缩放的图片：放到父图的像素网格上。
+        if let (true, Some(po), Some(own)) = (poszoomed, parent, own) {
+            if let Some(pic) = self.render_picture(po).filter(|_| zoom256(po) == z) {
+                let shown = self.render_size(po, axis);
+                if shown > 0 {
+                    let s = ((pic[axis] as f64 / shown as f64 * 65536.0).trunc() as i64).max(1);
+                    let v = if flip {
+                        (pic[axis] - (left - offset) - own[axis]) << 16
+                    } else {
+                        (left - offset) << 16
+                    };
+                    return base + v / s + i64::from(v % s > 0x7FFF) + plus;
+                }
+            }
+        }
+        let zoffset = if z == 256 { offset } else { z.saturating_mul(offset) / 256 };
+        let shift = if flip { self.render_size(name, axis) - 1 - zoffset } else { zoffset };
+        let left = if poszoomed { z.saturating_mul(left) / 256 } else { left };
+        base.saturating_add(left).saturating_sub(shift).saturating_add(plus)
+    }
+
+    fn render_rotated(&self, name: &[u8]) -> bool {
+        matches!(self.object_meta[name].kind, 9 | 0x1E)
+            && [31u8, 167].iter().any(|&p| {
+                self.get_object_property_explicit(name, p).is_some_and(EvalValue::truthy)
+            })
+    }
+
+    /// GaugeNew（原版绘制 0x147fe4，CrySirror gauge.rs `strips`）：SOURCE 左半是填充图，
+    /// 按格宽平铺、不拉伸。右半的“延迟扣减”动画尚未实现，这里只给稳定状态。
+    fn render_gauge(&self, name: &[u8]) -> Option<Vec<[i64; 8]>> {
+        let Some(EvalValue::String(source)) = self.get_object_property_explicit(name, PR_SOURCE)
+        else {
+            return None;
+        };
+        let (sw, sh) = crate::memory_db::get_image_size(source)?;
+        let cell = [sw / 2, sh];
+        let axis = usize::from(self.render_flag(name, 126));
+        let reverse = self.render_flag(name, 137);
+        let bar = self.render_int(name, 157, 0);
+        let extent = if bar > 0 { bar } else { cell[axis] };
+        let (min, max) = (self.render_int(name, 123, 0), self.render_int(name, 124, 0));
+        let range = max - min;
+        if cell[0] <= 0 || cell[1] <= 0 || !(1..=16384).contains(&extent) || range <= 0 {
+            return Some(Vec::new());
+        }
+        let (value, lost) = match self.gauges.get(name) {
+            Some(g) => (g.fill, g.loss),
+            None => (self.gauge_value(name), 0),
+        };
+        let length = |v: i64| {
+            ((v as f64 * extent as f64 / range as f64).round_ties_even() as i64).clamp(0, extent)
+        };
+        let fill = length(value);
+        let loss = length(lost).min(extent - fill);
+        let period = cell[axis];
+        let mut parts = Vec::new();
+        // 左格画当前值，右格画尚未收回的扣减段。
+        for (column, begin, end) in [(0, 0, fill), (1, fill, fill + loss)] {
+        let mut pos = begin;
+        while pos < end {
+            let phase = pos % period;
+            let n = (end - pos).min(period - phase);
+            let mut dst = [0, 0, cell[0], cell[1]];
+            dst[axis] = if (axis == 1) != reverse { extent - pos - n } else { pos };
+            dst[2 + axis] = n;
+            let mut src = [0, 0, cell[0], cell[1]];
+            src[axis] = if axis == 1 { period - phase - n } else { phase };
+            src[2 + axis] = n;
+            parts.push([dst[0], dst[1], dst[2], dst[3], src[0] + column * cell[0], src[1], src[2], src[3]]);
+            pos += n;
+        }
+        }
+        Some(parts)
+    }
+
+    /// FLOATANGLE(167，弧度)；只设过 ANGLE(31) 时按 0..255 换算。
+    fn render_angle(&self, name: &[u8]) -> f64 {
+        match self.get_object_property_explicit(name, 167) {
+            Some(EvalValue::Float(v)) => *v,
+            Some(EvalValue::Float80(raw)) => float80_to_f64(raw),
+            Some(v) => db_set_rec_no_value_to_int(v) as f64,
+            None => self.render_int(name, 31, 0) as f64 * std::f64::consts::TAU / 255.0,
+        }
+    }
+
+    /// `x`、`y` 是 render_draw_axis 给出的左上角（轴心减去缩放后的 OFFSET）。
+    fn render_transform(&self, name: &[u8], x: i64, y: i64) -> Option<[f64; 7]> {
+        if !matches!(self.object_meta[name].kind, 9 | 0x1E) {
+            return None;
+        }
+        let pic = self.render_picture(name)?;
+        let zoom = [0, 1].map(|a| self.render_zoom(name, a));
+        let angle = self.render_angle(name);
+        if zoom == [1.0, 1.0] && angle == 0.0 {
+            return None;
+        }
+        let offset = [0, 1].map(|a| {
+            let o = self.render_int(name, [13, 14][a], 0);
+            if self.render_flag(name, [111, 112][a]) { pic[a] - 1 - o } else { o }
+        });
+        let pivot = [0, 1].map(|a| [x, y][a] as f64 + (offset[a] as f64 * zoom[a]).round());
+        Some([pivot[0], pivot[1], offset[0] as f64, offset[1] as f64, zoom[0], zoom[1], angle])
+    }
+
+    /// 画面左上角。Img/Button 走锚点 0x12AB9C + PLUS − 缩放后的 OFFSET（0x12B01C）。
+    fn render_draw_axis(&self, name: &[u8], base: i64, boxed: i64, axis: usize) -> i64 {
+        if !matches!(self.object_meta[name].kind, 9 | 0x1E) {
+            return boxed;
+        }
+        let zoom = self.render_zoom(name, axis);
+        let left = self.render_int(name, [3, 4][axis], 0);
+        let anchor = if self.render_flag(name, 100) && !self.render_rotated(name) {
+            base.saturating_add((left as f64 * zoom).round_ties_even() as i64)
+        } else {
+            base.saturating_add(left)
+        };
+        let Some(pic) = self.render_picture(name) else {
+            return anchor;
+        };
+        let mut offset = self.render_int(name, [13, 14][axis], 0);
+        if self.render_flag(name, [111, 112][axis]) {
+            offset = pic[axis] - 1 - offset;
+        }
+        anchor
+            .saturating_add(self.render_int(name, [159, 160][axis], 0))
+            .saturating_sub((offset as f64 * zoom).round() as i64)
+    }
+
+    /// primary 屏的绘制列表（docs/host-compose-matrix.md H-01~H-04）。
+    /// 可见性与 ALPHA 沿父链继承、SaveCabinet 子树不画：CrySirror vm.rs `shown`（D 级）。
+    /// 树先序、兄弟按 (PRIORITY, serial)：vm.rs `draw_order`（源码自注 inferred，E 级）。
+    pub fn render_list(&self) -> Vec<RenderItem> {
+        const ALPHA: u8 = 11;
+        const PRIORITY: u8 = 12;
+        const VISIBLE: u8 = 47;
+        // 键：None = primary 屏根；Some(serial) = 父对象。
+        let mut children: std::collections::BTreeMap<Option<u32>, Vec<(i64, u32, &Vec<u8>)>> =
+            Default::default();
+        for (name, meta) in &self.object_meta {
+            let key = match meta.parent {
+                ObjectParent::Screen(s) if s == self.primary_screen => None,
+                ObjectParent::Object(serial) => Some(serial),
+                _ => continue,
+            };
+            if Self::kind_is_visual(meta.kind) {
+                let priority = self.render_int(name, PRIORITY, 0);
+                children.entry(key).or_default().push((priority, meta.serial, name));
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|&(priority, serial, _)| std::cmp::Reverse((priority, serial)));
+        }
+        let mut out = Vec::new();
+        // 栈里带父级累计 ALPHA；不可见节点不展开，子树随之跳过。
+        let mut stack: Vec<(i64, u32, &Vec<u8>, i64, Option<&Vec<u8>>, [i64; 2])> = children
+            .remove(&None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(p, s, n)| (p, s, n, 255, None, [0, 0]))
+            .collect();
+        while let Some((priority, serial, name, parent_alpha, parent, base)) = stack.pop() {
+            let visible = self
+                .get_object_property_explicit(name, VISIBLE)
+                .map_or(true, EvalValue::truthy);
+            if !visible {
+                continue;
+            }
+            let kind = self.object_meta[name].kind;
+            let alpha = parent_alpha * self.render_int(name, ALPHA, 255).clamp(0, 255) / 255;
+            let parent = parent.map(Vec::as_slice);
+            let boxed = [0, 1].map(|a| self.render_box_axis(name, parent, base[a], a));
+            let [x, y] = [0, 1].map(|a| self.render_draw_axis(name, base[a], boxed[a], a));
+            let parts = if kind == 0x35 { self.render_gauge(name) } else { None };
+            out.push(RenderItem { name: name.clone(), kind, alpha: alpha as u8, priority, x, y, parts,
+                repeat: self.render_flag(name, 29), autoscrap: self.render_flag(name, 71),
+                fill: (kind == 8).then(|| [5, 6, 8, 9, 10].map(|p| self.render_int(name, p, 0))),
+                transform: self.render_transform(name, x, y),
+                brightness: self.render_int(name, 42, 255).clamp(0, 255) as u8 });
+            if kind == 0x3B {
+                continue; // SaveCabinet 自身无图，子对象不画。
+            }
+            if let Some(kids) = children.remove(&Some(serial)) {
+                stack.extend(kids.into_iter().map(|(p, s, n)| (p, s, n, alpha, Some(name), boxed)));
+            }
+        }
+        out
+    }
+
+    /// (对象名, PR_SOURCE)，按对象名排序。
+    pub fn objects_with_source(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut list: Vec<_> = self
+            .object_meta
+            .keys()
+            .filter_map(|n| match self.get_object_property_explicit(n, PR_SOURCE) {
+                Some(EvalValue::String(s)) => Some((n.clone(), s.clone())),
+                _ => None,
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    fn gauge_value(&self, name: &[u8]) -> i64 {
+        let (min, max) = (self.render_int(name, 123, 0), self.render_int(name, 124, 0));
+        let raw = self.render_int(name, 125, 0);
+        if raw < min { min } else { raw.min(max) }
+    }
+
+    fn gauge_hold(&self, name: &[u8]) -> i64 {
+        self.render_int(name, 120, 0) // PR_DURATION
+    }
+
+    /// 重新创建时丢弃旧状态。
+    pub fn reset_gauge(&mut self, name: &[u8]) {
+        self.gauges.remove(name);
+    }
+
+    pub fn gauges_active(&self) -> bool {
+        self.gauges.values().any(crate::gauge::Gauge::playing)
+    }
+
+    /// 推进量表。新建的量表从 0 涨到当前值（CrySirror 创建时 change(0, value)）。
+    pub fn tick_gauges(&mut self, dt_ms: u64) {
+        let names: Vec<Vec<u8>> = self
+            .object_meta
+            .iter()
+            .filter(|(_, m)| m.kind == 0x35)
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in names {
+            if !self.gauges.contains_key(&name) {
+                let mut gauge = crate::gauge::Gauge::default();
+                gauge.change(0, self.gauge_value(&name), self.gauge_hold(&name));
+                self.gauges.insert(name.clone(), gauge);
+            }
+            if self.render_flag(&name, 27) {
+                continue; // PR_PAUSED
+            }
+            let target = self.gauge_value(&name);
+            let range = self.render_int(&name, 124, 0) - self.render_int(&name, 123, 0);
+            let delay = self.render_int(&name, 26, 0);
+            let Some(gauge) = self.gauges.get_mut(&name) else { continue };
+            gauge.tick(target, range, delay, dt_ms);
+        }
+    }
+
     pub fn primary_screen(&self) -> u8 {
         self.primary_screen
     }
@@ -734,6 +1071,7 @@ impl EvalContext {
         self.object_properties.remove(name);
         self.menu_kinds.remove(name);
         self.object_meta.remove(name);
+        self.gauges.remove(name);
         self.objects.remove(name)
     }
 
@@ -799,10 +1137,28 @@ impl EvalContext {
             None
         };
 
+        // VALUE(125) 变化启动动画，MIN/MAX(123/124) 变化直接到位。
+        let gauge_old = (matches!(property, 123..=125)
+            && self.gauges.contains_key(object)
+            && self.render_int(object, property, 0) != db_set_rec_no_value_to_int(&value))
+        .then(|| self.gauge_value(object));
+
         self.object_properties
             .entry(object.to_vec())
             .or_default()
             .insert(property, value);
+
+        if let Some(old) = gauge_old {
+            let new = self.gauge_value(object);
+            let hold = self.gauge_hold(object);
+            if let Some(gauge) = self.gauges.get_mut(object) {
+                if property == 125 {
+                    gauge.change(old, new, hold);
+                } else {
+                    gauge.settle(new);
+                }
+            }
+        }
 
         if let Some(parent) = resolved_parent {
             if let Some(meta) = self.object_meta.get_mut(object) {
@@ -838,6 +1194,11 @@ impl EvalContext {
 
         if !self.object_exists(object) {
             return Ok(EvalValue::String(Vec::new()));
+        }
+
+        // 量表的 PR_PLAYING(138) 读取时现算，不写进对象属性。
+        if let Some(gauge) = self.gauges.get(object).filter(|_| property == 138) {
+            return Ok(EvalValue::Bool(gauge.playing()));
         }
 
         // 菜单 PR_COUNT 是派生值。
@@ -13504,5 +13865,176 @@ mod crysirror_date_function_tests {
     fn encode_functions_require_exact_arity() {
         assert!(call(0x33, vec![int(1900), int(1)]).is_err());
         assert!(call(0x34, vec![int(1), int(2)]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod render_list_tests {
+    use super::*;
+
+    fn ctx(objects: &[(&str, u8)]) -> EvalContext {
+        let mut c = EvalContext::default();
+        for (name, kind) in objects {
+            c.register_object_with_kind(name.as_bytes().to_vec(), *kind);
+        }
+        c
+    }
+    fn set(c: &mut EvalContext, name: &str, prop: u8, value: i64) {
+        c.set_object_property(name.as_bytes(), prop, EvalValue::Int(value));
+    }
+    fn parent(c: &mut EvalContext, child: &str, parent: &[u8]) {
+        c.set_object_property(child.as_bytes(), 1, EvalValue::String(parent.to_vec()));
+    }
+    fn names(c: &EvalContext) -> Vec<String> {
+        c.render_list().iter().map(|i| String::from_utf8_lossy(&i.name).into_owned()).collect()
+    }
+
+    fn pos(c: &EvalContext, name: &str) -> (i64, i64) {
+        let i = c.render_list().into_iter().find(|i| i.name == name.as_bytes()).unwrap();
+        (i.x, i.y)
+    }
+
+    #[test]
+    fn child_position_is_relative_to_parent_box() {
+        let mut c = ctx(&[("box", 8), ("child", 9)]);
+        parent(&mut c, "child", b"box");
+        set(&mut c, "box", 3, 100);
+        set(&mut c, "box", 4, 450);
+        set(&mut c, "child", 3, 20);
+        assert_eq!(pos(&c, "child"), (120, 450));
+    }
+
+    #[test]
+    fn offset_plus_and_flip_move_the_picture() {
+        crate::memory_db::set_image_sizes(&[(b"p.gal".to_vec(), 40, 20)]);
+        let mut c = ctx(&[("img", 9)]);
+        c.set_object_property(b"img", 2, EvalValue::String(b"p.gal".to_vec()));
+        for (prop, v) in [(3, 100), (4, 100), (13, 10), (14, 5), (159, 3)] {
+            set(&mut c, "img", prop, v);
+        }
+        assert_eq!(pos(&c, "img"), (93, 95));
+        set(&mut c, "img", 111, 1);
+        assert_eq!(pos(&c, "img"), (74, 95)); // 镜像后 OFFSETX = 40-1-10
+        crate::memory_db::set_image_sizes(&[]);
+    }
+
+    #[test]
+    fn gauge_tiles_left_cell_by_value() {
+        crate::memory_db::set_image_sizes(&[(b"g.gal".to_vec(), 200, 10)]);
+        let mut c = ctx(&[("g", 0x35)]);
+        c.set_object_property(b"g", 2, EvalValue::String(b"g.gal".to_vec()));
+        set(&mut c, "g", 124, 100);
+        set(&mut c, "g", 125, 40);
+        assert_eq!(c.render_list()[0].parts, Some(vec![[0, 0, 40, 10, 0, 0, 40, 10]]));
+        set(&mut c, "g", 157, 150);
+        set(&mut c, "g", 125, 100);
+        assert_eq!(
+            c.render_list()[0].parts,
+            Some(vec![[0, 0, 100, 10, 0, 0, 100, 10], [100, 0, 50, 10, 0, 0, 50, 10]])
+        );
+        crate::memory_db::set_image_sizes(&[]);
+    }
+
+    #[test]
+    fn cinema_flags_come_from_properties() {
+        let mut c = ctx(&[("fx", 9)]);
+        assert!(!c.render_list()[0].repeat && !c.render_list()[0].autoscrap);
+        set(&mut c, "fx", 29, 1);
+        set(&mut c, "fx", 71, 1);
+        assert!(c.render_list()[0].repeat && c.render_list()[0].autoscrap);
+    }
+
+    #[test]
+    fn damage_holds_then_drains_the_lost_strip() {
+        crate::memory_db::set_image_sizes(&[(b"g.gal".to_vec(), 200, 10)]);
+        let mut c = ctx(&[("g", 0x35)]);
+        c.set_object_property(b"g", 2, EvalValue::String(b"g.gal".to_vec()));
+        for (p, v) in [(124, 100), (125, 80), (26, 200)] {
+            set(&mut c, "g", p, v);
+        }
+        c.tick_gauges(1000);
+        assert!(!c.gauges_active());
+        set(&mut c, "g", 125, 40);
+        assert!(c.gauges_active());
+        assert_eq!(
+            c.render_list()[0].parts,
+            Some(vec![[0, 0, 40, 10, 0, 0, 40, 10], [40, 0, 40, 10, 140, 0, 40, 10]])
+        );
+        c.tick_gauges(40);
+        assert_eq!(c.render_list()[0].parts.as_ref().unwrap()[1][2], 20);
+        c.tick_gauges(40);
+        assert!(!c.gauges_active());
+        crate::memory_db::set_image_sizes(&[]);
+    }
+
+    #[test]
+    fn box_reports_size_and_colours() {
+        let mut c = ctx(&[("b", 8)]);
+        for (p, v) in [(5, 800), (6, 600), (8, 0x0000FF)] {
+            set(&mut c, "b", p, v);
+        }
+        assert_eq!(c.render_list()[0].fill, Some([800, 600, 255, 0, 0]));
+    }
+
+    #[test]
+    fn zoom_pivots_on_the_offset_point() {
+        crate::memory_db::set_image_sizes(&[(b"z.gal".to_vec(), 40, 20)]);
+        let mut c = ctx(&[("img", 9)]);
+        c.set_object_property(b"img", 2, EvalValue::String(b"z.gal".to_vec()));
+        for (p, v) in [(3, 100), (4, 100), (13, 20), (14, 10)] {
+            set(&mut c, "img", p, v);
+        }
+        assert_eq!(c.render_list()[0].transform, None);
+        set(&mut c, "img", 7, 512);
+        set(&mut c, "img", 132, 512);
+        let item = &c.render_list()[0];
+        assert_eq!((item.x, item.y), (60, 80));
+        assert_eq!(item.transform, Some([100.0, 100.0, 20.0, 10.0, 2.0, 2.0, 0.0]));
+        crate::memory_db::set_image_sizes(&[]);
+    }
+
+    #[test]
+    fn brightness_defaults_to_full_and_clamps() {
+        let mut c = ctx(&[("img", 9)]);
+        assert_eq!(c.render_list()[0].brightness, 255);
+        set(&mut c, "img", 42, -255);
+        assert_eq!(c.render_list()[0].brightness, 0);
+    }
+
+    #[test]
+    fn hidden_parent_hides_subtree() {
+        let mut c = ctx(&[("box", 8), ("child", 9)]);
+        parent(&mut c, "child", b"box");
+        assert_eq!(names(&c), ["box", "child"]);
+        c.set_object_property(b"box", 47, EvalValue::String(Vec::new()));
+        assert!(names(&c).is_empty());
+    }
+
+    #[test]
+    fn alpha_multiplies_down_the_chain() {
+        let mut c = ctx(&[("box", 8), ("child", 9)]);
+        parent(&mut c, "child", b"box");
+        set(&mut c, "box", 11, 128);
+        set(&mut c, "child", 11, 128);
+        assert_eq!(c.render_list()[1].alpha, 64);
+    }
+
+    #[test]
+    fn children_follow_parent_and_siblings_sort_by_priority_then_serial() {
+        let mut c = ctx(&[("a", 9), ("b", 9), ("c", 9), ("kid", 9)]);
+        parent(&mut c, "kid", b"b");
+        set(&mut c, "a", 12, 5);
+        set(&mut c, "kid", 12, 999);
+        assert_eq!(names(&c), ["b", "kid", "c", "a"]);
+    }
+
+    #[test]
+    fn back_screen_cabinet_and_non_visual_are_not_drawn() {
+        let mut c = ctx(&[("back", 9), ("cab", 0x3B), ("stored", 9), ("timer", 0x0B)]);
+        parent(&mut c, "back", &[1]);
+        parent(&mut c, "stored", b"cab");
+        assert_eq!(names(&c), ["cab"]);
+        c.set_primary_screen(1);
+        assert_eq!(names(&c), ["back"]);
     }
 }

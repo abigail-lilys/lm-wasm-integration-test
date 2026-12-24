@@ -69,7 +69,7 @@ let sessionActive = false, lastClockTs = null, lastWaitPumpTs = 0;
 let lastTimerFires = 0, lastTimerLog = 0;
 let lastMenuItems = [];   // VM 当前 need_choice 的菜单项
 // NMENU-BEGIN  原版菜单控件的布局（纯函数，可在 node 里测）   // nmenu-multi-v1
-const NM_ROW=24, NM_MAX=6;   // 多项菜单每行高度（字号20+行距4，推测）；超过 NM_MAX 项仍走 #act 面板
+let NM_ROW=24; const NM_MAX=6;   // 多项菜单每行高度（字号20+行距4，推测）；超过 NM_MAX 项仍走 #act 面板
 function nmLayout(items, xs, ys){
   if(!items||items.length<1||items.length>NM_MAX) return null;
   const cw=ch=>{ const c=ch.codePointAt(0); return (c<0x80||(c>=0xFF61&&c<=0xFF9F))?10:20; };
@@ -85,31 +85,32 @@ function nmLayout(items, xs, ys){
 let nativeMenu=null; const NM_OFF=new URLSearchParams(location.search).get('nativemenu')==='0';   // nativemenu-v1
 function nativeMenuFor(it){ if(NM_OFF||!vm) return null; let xs,ys;
   try{ xs=JSON.parse(vm.session_var('__selstrx')); ys=JSON.parse(vm.session_var('__selstry')); }catch(e){ return null; }
-  return nmLayout(it,xs,ys); }
+  // 当前选项对应的菜单对象：带外框图属性且 TEXT 行与选项一致。
+  const o=Object.values(fetchObjs()||{}).find(p=>p.PR_BORDERSOURCETL&&String(p.PR_TEXT||'').split(/\r?\n/).filter(Boolean).join('|')===it.join('|'));
+  NM_ROW=o?(num(o.PR_FONTHEIGHT)||20)+(num(o.PR_LINESPACE)??4):24;
+  const m=nmLayout(it,xs,ys); if(m) m.skin=o||null; return m; }
 function drawNativeMenu(ctx){ const m=nativeMenu; if(!m) return; const {x,y,w,h}=m.rect;
-  const P='グラフィック\\インターフェース\\コマンド枠\\', g=n=>img(P+n+'.gal');
-  const tl=g('左上'),t=g('上'),tr=g('右上'),l=g('左'),bg=g('背景'),r=g('右'),bl=g('左下'),b=g('下'),br=g('右下');
+  const k=m.skin||{}, g=n=>k['PR_BORDERSOURCE'+n]?img(k['PR_BORDERSOURCE'+n]):null;
+  const tl=g('TL'),t=g('TC'),tr=g('TR'),l=g('CL'),bg=g('CC'),r=g('CR'),bl=g('BL'),b=g('BC'),br=g('BR');
   if(tl&&t&&tr&&l&&bg&&r&&bl&&b&&br){ const cl=tl.naturalWidth, ct=tl.naturalHeight, cr=tr.naturalWidth, cb=bl.naturalHeight;
     ctx.drawImage(bg,x+cl,y+ct,w-cl-cr,h-ct-cb);
     ctx.drawImage(t,x+cl,y,w-cl-cr,t.naturalHeight); ctx.drawImage(b,x+cl,y+h-b.naturalHeight,w-cl-cr,b.naturalHeight);
     ctx.drawImage(l,x,y+ct,l.naturalWidth,h-ct-cb); ctx.drawImage(r,x+w-r.naturalWidth,y+ct,r.naturalWidth,h-ct-cb);
     ctx.drawImage(tl,x,y); ctx.drawImage(tr,x+w-cr,y); ctx.drawImage(bl,x,y+h-cb); ctx.drawImage(br,x+w-br.naturalWidth,y+h-br.naturalHeight);
   } else { ctx.fillStyle='rgba(20,30,70,.85)'; ctx.fillRect(x,y,w,h); ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.strokeRect(x+1,y+1,w-2,h-2); }
-  ctx.save(); ctx.font='20px "ＭＳ Ｐゴシック","MS PGothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.fillStyle='#fff'; ctx.textBaseline='middle';
+  const fc=num(k.PR_FONTCOLOR)??0xFFFFFF; ctx.save(); ctx.font=(num(k.PR_FONTHEIGHT)||20)+'px "ＭＳ Ｐゴシック","MS PGothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.fillStyle=`rgb(${fc&255},${fc>>8&255},${fc>>16&255})`; ctx.textBaseline='middle';
   m.items.forEach((t,i)=>ctx.fillText(t,x+6,y+(h-m.items.length*NM_ROW)/2+NM_ROW/2+i*NM_ROW+1)); ctx.restore(); }
 document.addEventListener('pointerdown',e=>{ const m=nativeMenu; if(!m||status!=='need_choice'||!vm) return;
   const cv=$('cv'), rc=cv.getBoundingClientRect(), px=(e.clientX-rc.left)*800/rc.width, py=(e.clientY-rc.top)*600/rc.height, q=m.rect;
   if(px>=q.x&&px<=q.x+q.w&&py>=q.y&&py<=q.y+q.h){ e.preventDefault(); const idx=Math.max(0,Math.min(m.items.length-1,Math.floor((py-q.y-(q.h-m.items.length*NM_ROW)/2)/NM_ROW))); const n=m.items[idx]; nativeMenu=null; log('选择: '+n); vm.choose(n); pump(); } },true);
 
 // 标题画面按钮文字 → VM 菜单项（0000003A 的 6 个分支）。前 3 个同名；其余按排除法加语义对应。
-const TITLE_ITEM = {'つづきから':'続きから','ムービー':'シーン回想','ゲーム終了':'プログラム終了'};
 let waitKey = '', waitRun = 0;   // 合并位置相同的连续 waiting_time 日志
 function flushWait(){ if(waitRun>1) log(`[STEP] 上一处 waiting_time 共连续 ${waitRun} 次`); waitKey=''; waitRun=0; }
 let lastViewTs=0; let motionActive = false, scene = false, objs = null, pages = [], pageIdx = 0, tailFx = [], tickN = 0;
 const cgs = new Map();   // cg-scene-v1：scene 下的 CG 层 名字 -> {src, t0}
 let padDir = 0, kbDirs = [], actReq = 0, menuReq = 0, extraKey = 0, nextMove = 0, lastTick = 0;
 const TICK = 33, MOVE_MS = 170;
-const TITLE = [['はじめから',.172,.609],['つづきから',.172,.744],['ムービー',.172,.876],['お世話モード',.813,.609],['オプション',.822,.744],['ゲーム終了',.822,.876]];
 const hist = [];
 function log(m){ hist.push(`[${new Date().toLocaleTimeString()}] ${m}`); if(hist.length>5000) hist.splice(0,hist.length-5000); $('log').textContent = hist.slice(-80).reverse().join('\n'); }
 const hex = h => { const b = new Uint8Array(h.length/2); for(let i=0;i<b.length;i++) b[i]=parseInt(h.substr(i*2,2),16); return b; };
@@ -125,9 +126,30 @@ function aliasMap(m){ if(!m||m.version!==2) return m||{}; const out={};
     if(r.width>0&&r.height>0) imageSizes[key]=[r.width,r.height]; }   // 多帧资源：PNG 横向拼接，manifest 写 frames=帧数
   return out; }
 
-// TITLE 按钮（画布上直接点；位置取自原版标题画面比例）
-for(const [t,x,y] of TITLE){ const b=document.createElement('button'); b.textContent=t; b.style.left=x*100+'%'; b.style.top=y*100+'%'; b.onclick=()=>makeChoice(t); $('title').appendChild(b); }
 
+// .lpm（XML 版）：按钮名、坐标、常态图与悬停图。二进制版暂不解析，走普通按钮列表。
+const lpmSkins={};
+function addLpmSkin(rel,bytes){ const x=new DOMParser().parseFromString(new TextDecoder('shift_jis').decode(bytes).replace(/^<\?xml[^>]*>/,''),'text/xml');
+  const tag=(e,t)=>e.getElementsByTagName(t)[0]?.textContent||''; const dir=rel.split('/').slice(0,-1);
+  const join=f=>{ if(!f) return ''; const out=[...dir]; for(const part of f.split(/[\\/]/)){ if(part==='..') out.pop(); else if(part&&part!=='.') out.push(part); } return out.join('/'); };
+  const buttons=[...x.getElementsByTagName('Item')].map(e=>({name:tag(e,'Name'),left:+tag(e,'Left')||0,top:+tag(e,'Top')||0,img:join(tag(e,'Path')),hover:join(tag(e,'InImagePath'))}));
+  if(buttons.length) lpmSkins[rel]=buttons; }
+// 当前选项若全部来自某个菜单对象引用的 .lpm，就按皮肤画出来。
+function showSkinMenu(items){ const box=$('title'), sig=items.join('|');
+  if(box.style.display==='block'&&box.dataset.sig===sig) return true;   // 定时器刷新时不重建按钮
+  box.textContent=''; box.style.display='none';
+  for(const p of Object.values(fetchObjs()||{})){ const src=String(p?.PR_SOURCE||'').replace(/\\/g,'/'); if(!/\.lpm$/i.test(src)) continue;
+    const key=Object.keys(lpmSkins).find(k=>k===src||k.endsWith('/'+src)); const btns=key&&lpmSkins[key];
+    if(!btns||!items.every(n=>btns.some(b=>b.name===n))) continue;
+    const list=btns.filter(b=>items.includes(b.name)).map(b=>({b,url:resolve(b.img),over:resolve(b.hover)}));
+    if(list.some(e=>!e.url)) continue;
+    for(const {b,url,over} of list){ const im=new Image(); im.alt=b.name; im.draggable=false;
+      im.style.cssText=`position:absolute;left:${((+p.PR_LEFT||0)+b.left)/8}%;top:${((+p.PR_TOP||0)+b.top)/6}%;cursor:pointer`;
+      im.onload=()=>{ if(!im.style.width) im.style.width=im.naturalWidth/8+'%'; }; im.src=url;
+      if(over){ im.onpointerenter=im.onpointerdown=()=>{ im.src=over; }; im.onpointerleave=im.onpointercancel=()=>{ im.src=url; }; }
+      im.onclick=()=>makeChoice(b.name); box.appendChild(im); }
+    box.dataset.sig=sig; box.style.display='block'; return true; }
+  return false; }
 async function loadData(){
   await init(); vm = new LmVm(); log('加载资源清单与脚本...');
   try{ assets = aliasMap(await (await fetch('./assets/manifest.json')).json()); log(`媒体资源索引: ${Object.keys(assets).length} 条`); }catch(e){ log('未找到 assets/manifest.json'); }
@@ -144,7 +166,7 @@ async function loadData(){
     for(const e of ti.entries){ if(e.status!=='ok'||!e.path_cp932_hex) continue; vm.add_tsv(hex(e.path_cp932_hex),tb.subarray(e.offset,e.offset+e.bytes)); n++; }
     log(`已注入 ${n} 个数据文件。`); }catch(e){ log('txt.index.json 失败: '+e); }
   try{ const lr=await fetch('./assets/data/lpm.index.json'); if(!lr.ok) throw new Error('HTTP '+lr.status); const li=await lr.json(); let n=0;
-    for(const rel of li.files){ const fr=await fetch('./testdata/txt/'+rel.split('/').map(encodeURIComponent).join('/')); if(!fr.ok) throw new Error(rel+' HTTP '+fr.status); vm.add_file_utf8(rel,new Uint8Array(await fr.arrayBuffer())); n++; }
+    for(const rel of li.files){ const fr=await fetch('./testdata/txt/'+rel.split('/').map(encodeURIComponent).join('/')); if(!fr.ok) throw new Error(rel+' HTTP '+fr.status); const bytes=new Uint8Array(await fr.arrayBuffer()); vm.add_file_utf8(rel,bytes); addLpmSkin(rel,bytes); n++; }
     log(`已注入 ${n} 个 .lpm。`); }catch(e){ log('.lpm 注入失败: '+e); }
 }
 let starting=false;
@@ -171,6 +193,8 @@ window.startPlay = async () => {
   }
   try{ vm.set_display_modes('640,480,32,60;800,600,32,60'); }catch(e){ log('set_display_modes: '+e); }
   try{ vm.set_image_sizes(JSON.stringify(imageSizes)); log('图片尺寸表: '+Object.keys(imageSizes).length+' 条'); }catch(e){ log('set_image_sizes: '+e); }
+  await sendCinemaLengths();
+  scene=true; $('bg-img').style.opacity=0; $('cv').style.display='block';
   try{ vm.set_frame_yield(true); log('帧驱动: VM 已按循环头让出 (status=frame)'); }catch(e){ log('VM 无 set_frame_yield，退回步数预算驱动'); }
   pump();
 };
@@ -219,7 +243,7 @@ $('cv').parentElement.addEventListener('click',e=>{
   const x=(e.clientX-r.left-(r.width-800*k)/2)/k, y=(e.clientY-r.top-(r.height-600*k)/2)/k;
   const o=fetchObjs()||{}; let hit=null, best=-Infinity;
   for(const [n,p] of Object.entries(o)){
-    if(!(p.PR_ONLBTNDOWN||p.PR_ONLBTNUP)||inCab(o,n)||!vis(p.PR_VISIBLE)) continue;
+    if(!(p.PR_ONLBTNDOWN||p.PR_ONLBTNUP)||!rlist.has(n)) continue;
     const L=num(p.PR_LEFT), T=num(p.PR_TOP); if(L==null||T==null) continue;
     const im=typeof p.PR_SOURCE==='string'?img(p.PR_SOURCE):null;
     const w=num(p.PR_WIDTH)>0?num(p.PR_WIDTH):(im?im.naturalWidth/(frames[im.__u]||1):0), h=num(p.PR_HEIGHT)>0?num(p.PR_HEIGHT):(im?im.naturalHeight:0);
@@ -261,7 +285,7 @@ function serviceTimers(){
   if(!r.steps&&!tb.length) return;
   fetchObjs();
   for(const b of tb){ const tg=b.target||''; const ob=objs&&objs[tg];
-    if(tg&&tg!==MAIN_BOX&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){
+    if(!isDialogue(b)&&tg&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){
       const ps=buildPages(b).pages; const t=ps.map(q=>(q.sp?q.sp+'\n':'')+q.body).join('\n');
       if(boxText.get(tg)!==t){ boxText.set(tg,t); const n=(boxLog.get(tg)||0)+1; boxLog.set(tg,n);
         if(n<=6) log('[BOXTEXT/定时器] '+tg+' ← '+t.replace(/\n/g,'⏎').slice(0,200)); } } }
@@ -277,10 +301,18 @@ function pump(budget){
 }
 
 // ---------- 对话：按 PAUSE/TEXTCLEAR/MESEND 分页，首行=说话人 ----------
-const MAIN_BOX='メッセージボックス', boxText=new Map(), boxLog=new Map();   // boxtext-v1
+let msgTarget=''; const boxText=new Map(), boxLog=new Map();   // boxtext-v1
 function drawBoxText(ctx,o){ const p=o.p, sz=num(p.PR_FONTSIZE)||20, lh=sz;   // boxtext-v3
   ctx.save(); ctx.font=sz+'px "MS Gothic","Noto Sans CJK JP","Noto Sans JP",sans-serif'; ctx.textBaseline='top'; ctx.fillStyle='#fff'; ctx.shadowColor='#000'; ctx.shadowBlur=2;
   let y=Math.round(o.y); for(const ln of o.bt.split('\n')){ let cx=Math.round(o.x); for(const ch of ln){ const w=ctx.measureText(ch).width; ctx.fillText(ch,cx+Math.max(0,(sz-w)/2),y); cx+=sz; } y+=lh; } ctx.restore(); }
+// 剧情文字以 MESEND 结束：走可翻页的对话层；其余 TextIns 直接画在目标对象上。
+const isDialogue=b=>(b.events||[]).some(e=>e.replace(/^[\x01^]+/,'').split(/[\r\n]/)[0]==='MESEND');
+// 对话层跟随目标消息组件；宽高为负时相对父对象内缩。
+function msgRect(){ const t=rlist.get(msgTarget), p=objs&&objs[msgTarget]; if(!t||!p) return null;
+  let w=num(p.PR_WIDTH), h=num(p.PR_HEIGHT); if(w==null||h==null) return null;
+  if(w<0||h<0){ const q=objs[p.PR_PARENT]; if(!q) return null; const im=typeof q.PR_SOURCE==='string'?img(q.PR_SOURCE):null;
+    const pw=num(q.PR_WIDTH)||im?.naturalWidth, ph=num(q.PR_HEIGHT)||im?.naturalHeight; if(!pw||!ph) return null; if(w<0) w+=pw; if(h<0) h+=ph; }
+  return w>0&&h>0?{x:t.x,y:t.y,w,h}:null; }
 function buildPages(b){
   const out=[]; let lines=[], cur='', has=false, fx=[], hide=false;
   const flush=()=>{ if(cur!==''||has){ if(cur!=='') lines.push(cur); }
@@ -362,9 +394,9 @@ function onReport(r){
   }
   const np=[], boxNow=new Map();
   for(const b of r.text_batches||[]){ const {pages:ps,tail}=buildPages(b); const tg=b.target||''; const ob=objs&&objs[tg];
-    if(tg&&tg!==MAIN_BOX&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){   // 写给别的消息框对象：画在它自己的位置
+    if(!isDialogue(b)&&tg&&ob&&num(ob.PR_LEFT)!=null&&num(ob.PR_TOP)!=null){   // 写给别的消息框对象：画在它自己的位置
       const t=ps.map(q=>(q.sp?q.sp+'\n':'')+q.body).join('\n'); boxNow.set(tg,(boxNow.has(tg)?boxNow.get(tg)+'\n':'')+t); tailFx.push(...tail); }
-    else { np.push(...ps); tailFx.push(...tail); } }
+    else { msgTarget=tg; np.push(...ps); tailFx.push(...tail); } }
   for(const [k,v] of boxNow){ if(boxText.get(k)!==v){ boxText.set(k,v); const n=(boxLog.get(k)||0)+1; boxLog.set(k,n);
     if(n<=6) log('[BOXTEXT] '+k+' ← '+v.replace(/\n/g,'⏎').slice(0,200)); } }
   if(np.length){ pages=np; pageIdx=0; showPage(); }
@@ -376,19 +408,18 @@ function onReport(r){
     for(const n of bs){ const b=document.createElement('button'); b.textContent=n; b.onclick=()=>{ $('act').style.display='none'; try{ vm.click_button(n); log('点击: '+n); }catch(e){ log('click_button: '+e); } pump(); }; box.appendChild(b); }
     if(!bs.length) box.textContent='（VM 未报告可点击对象）'; $('act').style.display='flex'; }
   if(r.status==='need_choice'){ const it=r.menu_items||[]; lastMenuItems=it;
-    if(it.length&&!it.includes('はじめから')){ log('[MENU] '+JSON.stringify(it)); const box=$('actb'); box.textContent='';
+    if(it.length&&!showSkinMenu(it)){ log('[MENU] '+JSON.stringify(it)); const box=$('actb'); box.textContent='';
       for(const n of it){ const b=document.createElement('button'); b.textContent=n; b.onclick=()=>{ $('act').style.display='none'; log('选择: '+n); vm.choose(n); pump(); }; box.appendChild(b); }
       nativeMenu=scene?nativeMenuFor(it):null;   // nmenu-multi-v1：canvas 未显示（还没进地图）时走 #act
       if(nativeMenu){ $('act').style.display='none'; log('[NATIVEMENU] '+JSON.stringify(nativeMenu.rect)); } else $('act').style.display='flex'; }
-    else $('title').style.display='block'; }
+    }
   else if(r.status==='need_input'){ $('im').style.display='flex'; if(r.input_fields&&r.input_fields[0]) $('inp').value=r.input_fields[0].default_text||'みらい'; }
   if(['max_steps','frame','wait_click','dialogue','need_choice','need_input','blocked'].includes(r.status)){
-    if(!scene&&findMap(fetchObjs())){ scene=true; $('bg-img').style.opacity=0; $('cv').style.display='block'; log('进入地图场景（帧驱动）'); }
-    else if(scene) fetchObjs();
+    fetchObjs();
   }
 }
 window.makeChoice = c => {
-  const item = TITLE_ITEM[c] || c;
+  const item = c;
   if(lastMenuItems.length && !lastMenuItems.includes(item)){
     log(`标题按钮「${c}」在 VM 菜单里没有对应项（${item}）；VM 菜单: ${JSON.stringify(lastMenuItems)}`);
     return;   // 保留标题面板，不分派
@@ -399,13 +430,31 @@ window.submitName = () => { const n=$('inp').value.trim()||'みらい'; $('im').
 
 // ---------- 场景绘制 ----------
 const imgs=new Map(); const tw=new Map();
-function fetchObjs(){ try{ objs=JSON.parse(vm.session_objects()); }catch(e){ objs=null; } return objs; }
-function inCab(o,id){ let c=id; for(let d=0;d<64;d++){ const p=o[c]; if(!p) return false; const pa=p.PR_PARENT; if(pa==null||pa==='') return false; if(pa==='\u0001') return true; c=pa; } return false; }
-function findMap(o){ if(!o) return null; return Object.entries(o).find(([id,p])=>!inCab(o,id)&&(id==='背景'||p.PR_NAME==='背景')&&typeof p.PR_SOURCE==='string'&&p.PR_SOURCE.includes('マップチップ'))||null; }
+let rlist=new Map();
+function fetchObjs(){ try{ objs=JSON.parse(vm.session_objects()); }catch(e){ objs=null; }
+  rlist=new Map(); { try{ rlist=new Map(JSON.parse(vm.render_list()).map((it,i)=>[it.name,{rank:i,alpha:it.alpha,pri:it.priority,x:it.x,y:it.y,parts:it.parts,repeat:it.repeat,autoscrap:it.autoscrap,fill:it.fill,tf:it.tf,br:it.br}]));
+    for(const [n,v] of rlist){ const p=objs&&objs[n]; if(p){ p.PR_LEFT=v.x; p.PR_TOP=v.y; } } }catch(e){ log('render_list: '+e); } }
+  return objs; }
 const missingAssets=new Set();
-function img(src){ const u=resolve(src); if(!u){ if(!missingAssets.has(src)){ missingAssets.add(src); log('缺少资源(资源清单里没有): '+src); } return null; } let i=imgs.get(u); if(!i){ i=new Image(); i.src=u; i.onerror=()=>log('图片加载失败 '+u); imgs.set(u,i); } i.__u=u; return i.complete&&i.naturalWidth>0?i:null; }
+const vfiles=new Map();
+function vimg(src){ if(typeof vm.virtual_file!=='function') return null; const rev=vm.file_revision(); let e=vfiles.get(src);
+  if(!e||e.rev!==rev){ const b=vm.virtual_file(src); if(e&&e.i) URL.revokeObjectURL(e.i.src); e={rev,i:null};
+    if(b){ e.i=new Image(); e.i.src=URL.createObjectURL(new Blob([b],{type:'image/png'})); e.i.__u=src; } else log('虚拟文件不存在: '+src);
+    vfiles.set(src,e); }
+  return e.i&&e.i.complete&&e.i.naturalWidth>0?e.i:null; }
+function img(src){ if(/^(mem|save):/i.test(src)) return vimg(src); const u=resolve(src); if(!u){ if(!missingAssets.has(src)){ missingAssets.add(src); log('缺少资源(资源清单里没有): '+src); } return null; } let i=imgs.get(u); if(!i){ i=new Image(); i.src=u; i.onerror=()=>log('图片加载失败 '+u); imgs.set(u,i); } i.__u=u; return i.complete&&i.naturalWidth>0?i:null; }
 function imgByUrl(u){ let i=imgs.get(u); if(!i){ i=new Image(); i.src=u; i.onerror=()=>log('图片加载失败 '+u); imgs.set(u,i); } return i.complete&&i.naturalWidth>0?i:null; }   // sizes-frames-v1
 const GAL_DELAY_MS=Number(new URLSearchParams(location.search).get('galdelay'))||1;   // GAL 帧延迟的单位（ms/单位；可用 ?galdelay=10 临时改；manifest 没有 delays 时每帧 400ms）
+// 暂停时停在当前帧，恢复后接着走（按对象记累计暂停时长）。
+const animState=new Map();
+function animClock(id,p,ts){ const on=v=>!!v&&v!=='0'; let a=animState.get(id); if(!a){ a={off:0,at:null}; animState.set(id,a); }
+  if(on(p.PR_ANIPAUSED)||on(p.PR_PAUSED)){ if(a.at===null) a.at=ts; return a.at-a.off; }
+  if(a.at!==null){ a.off+=ts-a.at; a.at=null; } return ts-a.off; }
+function drawBox(ctx,o){ const [w,h,c,bw,bc]=o.fill; const rgb=v=>`rgb(${v&255},${v>>8&255},${v>>16&255})`; const {x,y}=o;
+  ctx.save(); ctx.globalAlpha=rlist.get(o.id).alpha/255;
+  if(c!==-1){ ctx.fillStyle=rgb(c); ctx.fillRect(x,y,w,h); }
+  if(bw>0){ ctx.fillStyle=rgb(bc); ctx.fillRect(x,y,w,bw); ctx.fillRect(x,y+h-bw,w,bw); ctx.fillRect(x,y,bw,h); ctx.fillRect(x+w-bw,y,bw,h); }
+  ctx.restore(); }
 function frameAtTime(ts,delays,n){ const dl=i=>(delays&&delays[i]>0)?Math.max(40,delays[i]*GAL_DELAY_MS):400; let tot=0; for(let i=0;i<n;i++) tot+=dl(i);
   let t=ts%tot; for(let i=0;i<n;i++){ if(t<dl(i)) return i; t-=dl(i); } return 0; }
 const num=v=>{ if(typeof v==='number'&&isFinite(v)) return v; if(typeof v==='string'&&v.trim()!==''){ const n=Number(v); if(isFinite(n)) return n; } return null; };
@@ -421,19 +470,24 @@ function lcmOps(c, t){   // t 为时间单位数；返回当前应绘制的元�
   return ops.sort((a,b)=>b.it.layer-a.it.layer);
 }
 // LCM-END
-const LCMQ=new URLSearchParams(location.search), LCM_TICK_MS=Number(LCMQ.get('lcmtick'))||10, LCM_ALL=LCMQ.get('lcm')==='all';
-const LCM_DRAW=/サーチ画面|レベルアップ|爆風|魔法|移動ムービー用gale|移動シネマ作成用/, LCM_ONESHOT=/爆風|魔法|移動ムービー用gale|移動シネマ作成用/, cinCache=new Map(), cinStart=new Map(); let drawFrameNo=0;
+const LCMQ=new URLSearchParams(location.search), LCM_TICK_MS=Number(LCMQ.get('lcmtick'))||1000/60, cinCache=new Map(), cinStart=new Map(); let drawFrameNo=0;
 function cinema(src){ const u=resolve(src); if(!u){ if(!missingAssets.has(src)){ missingAssets.add(src); log('缺少资源(资源清单里没有): '+src+'（先运行 export_lcm.py）'); } return null; }
   let c=cinCache.get(u); if(c===undefined){ cinCache.set(u,null);
     fetch(u).then(r=>r.json()).then(j=>{ cinCache.set(u,j); log('[LCM] 已加载 '+src+'（'+j.items.length+' 个元素，总长 '+j.total+'）'); }).catch(e=>log('[LCM] 加载失败 '+u+' '+e)); return null; }
   return c; }
+// 启动时把每个动画的总帧数交给 VM，时间线由 VM 推进。
+async function sendCinemaLengths(){ if(typeof vm.set_cinema_length!=='function') return; const urls=new Map();
+  for(const k of Object.keys(assets)) if(/\.lcm$/i.test(k)){ const u=resolve(k); if(!urls.has(u)) urls.set(u,[]); urls.get(u).push(k); }
+  let n=0; for(const [u,keys] of urls){ try{ const j=await (await fetch(u)).json(); cinCache.set(u,j); for(const k of keys) vm.set_cinema_length(k,j.total); n++; }catch(e){ log('[LCM] 长度读取失败 '+u+' '+e); } }
+  log('[LCM] 已向 VM 提供动画长度: '+n+' 个'); }
 function drawCinema(ctx,o,ts){
   const c=cinema(o.src); if(!c) return;
   let st=cinStart.get(o.id); if(!st||st.src!==o.src||drawFrameNo-st.last>5){ st={t0:ts,src:o.src,last:drawFrameNo}; cinStart.set(o.id,st); log('[LCM] 开始播放 '+o.src); } st.last=drawFrameNo;
-  const loopQ=LCMQ.get('lcmloop'), loop=loopQ!=null?loopQ==='1':/サーチ画面/.test(o.src);
-  let t=(ts-st.t0)/LCM_TICK_MS; if(loop&&c.total>0) t%=c.total;
-  else if(t>=c.total){   // l4-explosion-v1：一次性特效播完 → 像 AUTOSCRAP 一样销毁对象，下次重新创建时才会重播
-    if(LCM_ONESHOT.test(o.src)&&LCMQ.get('lcmkeep')!=='1'&&vm){ try{ vm.remove_object(o.id); }catch(e){ log('remove_object: '+e+'（pkg 需要重新构建）'); } cinStart.delete(o.id); log('[LCM] 播放结束，移除 '+o.id); }
+  const pos=rlist&&typeof vm.cinema_position==='function'?vm.cinema_position(o.id):-1; if(pos===-2) return;
+  const meta=rlist&&rlist.get(o.id), loopQ=LCMQ.get('lcmloop'), loop=loopQ!=null?loopQ==='1':!!meta?.repeat;
+  let t=pos>=0?pos:(ts-st.t0)/(meta&&!LCMQ.get('lcmtick')?1000/60:LCM_TICK_MS); if(loop&&c.total>0) t%=c.total;
+  else if(t>=c.total){ if(pos>=0) return;   // l4-explosion-v1：一次性特效播完 → 像 AUTOSCRAP 一样销毁对象，下次重新创建时才会重播
+    if(meta?.autoscrap&&LCMQ.get('lcmkeep')!=='1'&&vm){ try{ vm.remove_object(o.id); }catch(e){ log('remove_object: '+e+'（pkg 需要重新构建）'); } cinStart.delete(o.id); log('[LCM] 播放结束，移除 '+o.id); }
     return; }
   const X=Math.round(o.x), Y=Math.round(o.y);
   for(const op of lcmOps(c,t)){ const it=op.it;
@@ -448,20 +502,21 @@ function drawCg(ctx,o,ts){ const im=img(o.src); if(!im) return;
   ctx.drawImage(im,fi*fw,0,fw,fh,(800-dw)/2,600-dh,dw,dh); }
 function draw(ts){
   if(!objs) return; drawFrameNo++; const cv=$('cv'), ctx=cv.getContext('2d'); ctx.imageSmoothingEnabled=false; ctx.fillStyle='#000'; ctx.fillRect(0,0,800,600);
-  const list=[]; let order=0; let baseRect=null;   // dlg-base-v1
-  for(const [id,p] of Object.entries(objs)){ if(!p||inCab(objs,id)) continue; const src=p.PR_SOURCE;
+  const list=[]; let order=0;    // dlg-base-v1
+  for(const [id,p] of Object.entries(objs)){ if(!p||!rlist.has(id)) continue; const src=p.PR_SOURCE;
     if(boxText.has(id)){ if(!vis(p.PR_VISIBLE)){ boxText.delete(id); continue; } const bx=num(p.PR_LEFT), by=num(p.PR_TOP);
       if(bx!=null&&by!=null) list.push({id,p,src:'',x:bx,y:by,pri:num(p.PR_PRIORITY)??0,o:order++,bt:boxText.get(id)}); continue; }
+    const fill=rlist&&rlist.get(id)?.fill;
+    if(fill){ list.push({id,p,src:'',x:num(p.PR_LEFT)??0,y:num(p.PR_TOP)??0,o:order++,fill}); continue; }
     if(typeof src!=='string'||!vis(p.PR_VISIBLE)) continue;
-    const isLcm=/\.lcm$/i.test(src); if(isLcm?!(LCM_ALL||LCM_DRAW.test(src)):!/\.gal$/i.test(src)) continue;
-    if(!pages.length&&(id==='メッセージボックス土台'||p.PR_NAME==='メッセージボックス土台')) continue;   // 没有对话文字时不画会话框底板（原版地图空闲时没有这个框）
-    const isMap=(id==='背景'||p.PR_NAME==='背景')&&src.includes('マップチップ');
-    const x=isMap?0:(num(p.PR_LEFT)??(isLcm?0:null)), y=isMap?0:(num(p.PR_TOP)??(isLcm?0:null)); if(x==null||y==null) continue;
-    list.push({id,p,src,x,y,pri:isMap?-1:(num(p.PR_PRIORITY)??0),o:order++}); }
+    const isLcm=/\.lcm$/i.test(src); if(!isLcm&&!/\.gal$/i.test(src)) continue;
+    const x=(num(p.PR_LEFT)??0), y=(num(p.PR_TOP)??0); if(x==null||y==null) continue;
+    list.push({id,p,src,x,y,pri:(num(p.PR_PRIORITY)??0),o:order++}); }
   for(const k of [...boxText.keys()]) if(!objs[k]) boxText.delete(k);   // 对象被删除：文字一起消失
   for(const [nm,c] of cgs) list.push({id:'\x02cg:'+nm,p:{},src:c.src,x:0,y:0,pri:300,o:order++,cg:c});   // cg-scene-v1
-  list.sort((a,b)=>a.pri-b.pri||a.o-b.o);
-  for(const o of list){ if(o.bt!=null){ drawBoxText(ctx,o); continue; } if(o.cg){ drawCg(ctx,o,ts); continue; } if(/\.lcm$/i.test(o.src)){ drawCinema(ctx,o,ts); continue; } const im=img(o.src); if(!im) continue; const p=o.p;
+  if(rlist){ const all=[...rlist.values()]; const key=e=>e.cg?all.filter(v=>v.pri<=e.pri).length-0.5:rlist.get(e.id).rank; list.sort((a,b)=>key(a)-key(b)); }
+  else list.sort((a,b)=>a.pri-b.pri||a.o-b.o);
+  for(const o of list){ if(o.fill){ drawBox(ctx,o); continue; } if(o.bt!=null){ drawBoxText(ctx,o); continue; } if(o.cg){ drawCg(ctx,o,ts); continue; } if(/\.lcm$/i.test(o.src)){ drawCinema(ctx,o,ts); continue; } const im=img(o.src); if(!im) continue; const p=o.p;
     let st=tw.get(o.id); if(!st){ st={x:o.x,y:o.y,fx:o.x,fy:o.y,t0:-1e9,rx:o.x,ry:o.y}; tw.set(o.id,st); }
     if(motionActive&&!st.legacy){   // VM 已给出连续位置：不再叠加宿主补间；“正在移动”= 最近 120ms 内位置变过
       if(st.x!==o.x||st.y!==o.y){ st.mv=ts; st.x=o.x; st.y=o.y; }
@@ -469,33 +524,36 @@ function draw(ts){
     } else if(st.x!==o.x||st.y!==o.y){ st.fx=st.rx; st.fy=st.ry; st.x=o.x; st.y=o.y; st.t0=Math.hypot(o.x-st.fx,o.y-st.fy)>120?-1e9:ts; }
     const k=Math.min(1,(ts-st.t0)/MOVE_MS); if(!motionActive){ st.rx=st.fx+(st.x-st.fx)*k; st.ry=st.fy+(st.y-st.fy)*k; } const moving=motionActive?(ts-(st.mv||-1e9)<120):k<1;
     const nf=frames[im.__u]||1, fw=im.naturalWidth/nf, fh=im.naturalHeight; let fi=0;   // 行走/闪光：多帧条带
-    if(nf>1){ const d=num(p.PR_DELAY); const ms=d>20&&d<1000?d:120; fi=(o.id==='主人公'||p.PR_NAME==='主人公')?(moving?Math.floor(ts/ms)%nf:0):Math.floor(ts/ms)%nf; }
-    let imF=im; { const ff=frameFiles[im.__u]; if(ff){ for(const fu of ff) imgByUrl(fu); const k=frameAtTime(ts,frameDelays[im.__u],ff.length+1); if(k>0){ const i2=imgByUrl(ff[k-1]); if(i2) imF=i2; } } }   // sizes-frames-v1：大图逐帧文件
-    let a=1; const ra=num(p.PR_ALPHA); if(ra!=null) a=Math.max(0,Math.min(1,ra>1?ra/255:ra));
+    if(nf>1){ const d=num(p.PR_DELAY); const ms=d>20&&d<1000?d:120; fi=Math.floor(animClock(o.id,p,ts)/ms)%nf; }
+    let imF=im; { const ff=frameFiles[im.__u]; if(ff){ for(const fu of ff) imgByUrl(fu); const k=frameAtTime(animClock(o.id,p,ts),frameDelays[im.__u],ff.length+1); if(k>0){ const i2=imgByUrl(ff[k-1]); if(i2) imF=i2; } } }   // sizes-frames-v1：大图逐帧文件
+    let a=1; const ra=num(p.PR_ALPHA); if(rlist) a=rlist.get(o.id).alpha/255; else if(ra!=null) a=Math.max(0,Math.min(1,ra>1?ra/255:ra));
     const w=num(p.PR_WIDTH)>0?num(p.PR_WIDTH):fw, h=num(p.PR_HEIGHT)>0?num(p.PR_HEIGHT):fh;
-    ctx.save(); ctx.globalAlpha=a; const X=Math.round(st.rx), Y=Math.round(st.ry);
-    if(o.id==='メッセージボックス土台'||p.PR_NAME==='メッセージボックス土台') baseRect={x:X,y:Y,w,h};
+    ctx.save(); ctx.globalAlpha=a; { const br=rlist.get(o.id)?.br; if(br<255) ctx.filter=`brightness(${br/255})`; } const X=Math.round(st.rx), Y=Math.round(st.ry);
+    const parts=rlist&&rlist.get(o.id)?.parts;
     const map=p.PR_MAPTEXT, gw=num(p.PR_GLYPHWIDTH), gh=num(p.PR_GLYPHHEIGHT);
-    if(typeof map==='string'&&map&&p.PR_TEXT!=null&&gw>0){                      // CGCaption 数字条带（Lv/HP/GOLD…）
+    if(parts){ for(const [dx,dy,dw,dh,sx,sy,sw,sh] of parts) ctx.drawImage(im,sx,sy,sw,sh,X+dx,Y+dy,dw,dh); }
+    else if(typeof map==='string'&&map&&p.PR_TEXT!=null&&gw>0){                      // CGCaption 数字条带（Lv/HP/GOLD…）
       const t=String(p.PR_TEXT), ghh=gh>0?gh:fh; let cx=X;
       const frameX=fi*fw; for(const ch of t){ const gi=map.indexOf(ch); if(gi>=0) ctx.drawImage(im,frameX+gi*gw,0,gw,ghh,cx,Y,gw,ghh); cx+=gw; }
     } else if(num(p.PR_BARSIZE)>0&&num(p.PR_MAX)!=null&&num(p.PR_VALUE)!=null){  // GaugeNew：PR_BARSIZE = 满格逻辑宽度（图为 2x，如敌 100px 图 → 50）；按 VALUE/MAX 裁切
       const mn=num(p.PR_MIN)||0, mx=num(p.PR_MAX), f=mx>mn?Math.max(0,Math.min(1,(num(p.PR_VALUE)-mn)/(mx-mn))):1;
       if(f>0) ctx.drawImage(im,0,0,Math.max(1,fw*f),fh,X,Y,Math.max(1,num(p.PR_BARSIZE)*f),h);
-    } else if(num(p.PR_MAX)!=null&&num(p.PR_VALUE)!=null&&!/枠|背景/.test(o.src+o.id)){  // 无 BARSIZE 的量表：按比例裁切
-      const mn=num(p.PR_MIN)||0, mx=num(p.PR_MAX), f=mx>mn?Math.max(0,Math.min(1,(num(p.PR_VALUE)-mn)/(mx-mn))):1;
-      if(f>0) ctx.drawImage(im,0,0,Math.max(1,fw*f),fh,X,Y,Math.max(1,w*f),h);
     } else {
       const fl=p.PR_FLIPH===true, fv=p.PR_FLIPV===true;
-      ctx.translate(X+(fl?w:0),Y+(fv?h:0)); ctx.scale(fl?-1:1,fv?-1:1); ctx.drawImage(imF,fi*fw,0,fw,fh,0,0,w,h);
+      const me=rlist.get(o.id), tf=me&&me.tf;
+      if(tf){ const [px,py,ox,oy,zx,zy,ang]=tf; // 缩放/旋转：绕 OFFSET 点，图片按原尺寸
+        ctx.translate(px+(X-Math.round(me.x)),py+(Y-Math.round(me.y))); ctx.rotate(ang); ctx.scale(zx,zy); ctx.translate(-ox+(fl?fw:0),-oy+(fv?fh:0));
+        ctx.scale(fl?-1:1,fv?-1:1); ctx.drawImage(imF,fi*fw,0,fw,fh,0,0,fw,fh); }
+      else { ctx.translate(X+(fl?w:0),Y+(fv?h:0)); ctx.scale(fl?-1:1,fv?-1:1); ctx.drawImage(imF,fi*fw,0,fw,fh,0,0,w,h); }
     }
     ctx.restore(); }
   drawNativeMenu(ctx);
-  const dl=$('dlg').style;   // 文字层跟随底板矩形（画布 800x600 → 百分比）；没有底板时恢复默认样式
-  if(baseRect){ dl.left=baseRect.x/8+'%'; dl.top=baseRect.y/6+'%'; dl.width=baseRect.w/8+'%'; dl.height=baseRect.h/6+'%';
+  const dl=$('dlg').style;   // 文字层跟随消息组件矩形（画布 800x600 → 百分比）；取不到时恢复默认样式
+  const mr=msgRect(); if(mr){ dl.padding='0'; dl.left=mr.x/8+'%'; dl.top=mr.y/6+'%'; dl.width=mr.w/8+'%'; dl.height=mr.h/6+'%';
     dl.right='auto'; dl.bottom='auto'; dl.maxHeight='none'; dl.minHeight='0'; dl.background='transparent'; dl.border='none'; }
-  else { for(const k of ['left','top','width','height','right','bottom','maxHeight','minHeight','background','border']) dl[k]=''; }
+  else { for(const k of ['left','top','width','height','right','bottom','maxHeight','minHeight','background','border','padding']) dl[k]=''; }
 }
+let gaugeWas=false;
 function frameLoop(ts){
   requestAnimationFrame(frameLoop); if(!vm) return;
 
@@ -510,7 +568,8 @@ function frameLoop(ts){
         catch(e){ log('advance_time: '+e); }
         // VM 内部已对 PropMotion 做连续插值：运动期间每帧取对象，直接按 VM 位置绘制
         try{ motionActive=vm.motion_active_count()>0; }catch(e){ motionActive=false; /* 旧 pkg 没有该方法：退回自制补间 */ }
-        if(scene&&motionActive) fetchObjs();
+        const gaugeBusy=typeof vm.gauges_active==='function'&&vm.gauges_active();
+        if(scene&&(motionActive||gaugeBusy||gaugeWas)) fetchObjs(); gaugeWas=gaugeBusy;
       }
     }
   }
@@ -529,18 +588,13 @@ function frameLoop(ts){
     resumedWait=true;
   }
 
-  if(sessionActive&&status==='need_choice'&&!busy&&ts-lastSvcTs>=SVC_MS){ lastSvcTs=ts; serviceTimers(); }   // f2-timer-service-v1
+  if(sessionActive&&['need_choice','wait_click','need_input'].includes(status)&&!busy&&ts-lastSvcTs>=SVC_MS){ lastSvcTs=ts; serviceTimers(); }   // f2-timer-service-v1
   const mapState=status==='max_steps'||status==='frame';
   if(!resumedWait&&scene&&mapState&&!busy&&!pages.length&&ts-lastTick>=TICK){
     lastTick=ts;
     tick(ts);
   }
-  if(scene) draw(ts);
-  else {   // 非地图画面（シーン回想等）：原版每帧画当前屏的对象树，这里有可见图片对象就显示画布
-    if(status==='waiting_time'&&ts-lastViewTs>=100){ lastViewTs=ts; fetchObjs(); }
-    const show=status==='waiting_time'&&$('title').style.display!=='block'&&!!objs&&Object.entries(objs).some(([id,p])=>p&&!inCab(objs,id)&&typeof p.PR_SOURCE==='string'&&/\.gal$/i.test(p.PR_SOURCE)&&vis(p.PR_VISIBLE)&&num(p.PR_LEFT)!=null);
-    $('cv').style.display=show?'block':'none'; if(show) draw(ts);
-  }
+  draw(ts);
 }
 function tick(ts){
   const dir=padDir||kbDirs[kbDirs.length-1]||0; let k=0;
@@ -580,7 +634,7 @@ window.dumpVars=()=>{ if(!vm){ log('[VARS] vm 未就绪'); return; }
   for(const id in o){ const nm=o[id]&&o[id].PR_NAME; if(typeof nm==='string'&&/敵|回復表示|ゲージ|削除|モンスター/.test(nm)) hit.push(nm+(o[id].PR_VISIBLE===false?'(hidden)':'')); }
   log('[VARS] 相关对象 '+hit.length+' 个: '+hit.join(', ')); };
 window.dumpScene=()=>{ if(!vm){ log('[DUMP] vm 未就绪'); return; } const o=fetchObjs()||{};
-  log('[DUMP] 对象数='+Object.keys(o).length+'\n'+Object.entries(o).map(([id,p])=>`${id}|vis=${p.PR_VISIBLE}|x=${p.PR_LEFT}|y=${p.PR_TOP}|pri=${p.PR_PRIORITY}|min/max/val=${p.PR_MIN}/${p.PR_MAX}/${p.PR_VALUE}|txt=${p.PR_TEXT}|src=${typeof p.PR_SOURCE==='string'?p.PR_SOURCE.split('\\').slice(-2).join('\\'):''}`).join('\n')); };
+  log('[DUMP] 对象数='+Object.keys(o).length+'\n'+Object.entries(o).map(([id,p])=>`${id}|parent=${p.PR_PARENT}|vis=${p.PR_VISIBLE}|x=${p.PR_LEFT}|y=${p.PR_TOP}|pri=${p.PR_PRIORITY}|min/max/val=${p.PR_MIN}/${p.PR_MAX}/${p.PR_VALUE}|txt=${p.PR_TEXT}|src=${typeof p.PR_SOURCE==='string'?p.PR_SOURCE.split('\\').slice(-2).join('\\'):''}`).join('\n')); };
 // 把本次运行中「资源清单里没有」的图片路径复制出来，每行一个，可直接给 tools/export_assets.py --list 使用
 window.copyMissing=async()=>{ const v=Array.from(missingAssets).join('\n'), s=$('cs'); if(!v){ s.textContent='没有缺失资源'; return; }
   try{ let ok=false; if(navigator.clipboard&&navigator.clipboard.writeText){ try{ await navigator.clipboard.writeText(v); ok=true; }catch(_){} }

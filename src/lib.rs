@@ -37,3 +37,5 @@ pub mod vm_project;
 pub mod vm_runtime;
 pub mod wasm_api;
 pub mod width;
+
+pub mod gauge;

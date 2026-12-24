@@ -231,6 +231,13 @@ const TIMER_PR_PAUSED: u8 = 27;
 const TIMER_PR_ONNOTIFY: u8 = 33;
 const TIMER_PR_AUTOSCRAP: u8 = 71;
 
+#[derive(Debug, Clone, Default)]
+struct CinemaTask {
+    source: Vec<u8>,
+    elapsed_ms: u64,
+    done: bool,
+}
+
 #[derive(Debug, Clone)]
 struct TimerState {
     armed_at_ms: u64,
@@ -239,6 +246,8 @@ struct TimerState {
 #[derive(Debug, Clone)]
 struct TimerFire {
     name: Vec<u8>,
+    /// 回调属性：定时器 PR_ONNOTIFY，动画 PR_ONPLAYEND。
+    property: u8,
     auto_scrap: bool,
 }
 
@@ -664,6 +673,7 @@ pub struct RuntimeSnapshot {
     motion_stats: MotionStats,
     local_shadows: Vec<LocalShadow>,
     timers: std::collections::BTreeMap<Vec<u8>, TimerState>,
+    cinema_tasks: std::collections::BTreeMap<Vec<u8>, CinemaTask>,
     timer_fire_queue: std::collections::VecDeque<TimerFire>,
     timers_enabled: bool,
     timer_fires: u64,
@@ -709,6 +719,7 @@ pub struct VmProjectRuntime {
     local_shadows: Vec<LocalShadow>,
     /// Timer 命令创建的定时器调度状态（对象本身及其属性仍是普通对象）。
     timers: std::collections::BTreeMap<Vec<u8>, TimerState>,
+    cinema_tasks: std::collections::BTreeMap<Vec<u8>, CinemaTask>,
     timer_fire_queue: std::collections::VecDeque<TimerFire>,
     timers_enabled: bool,
     timer_fires: u64,
@@ -828,6 +839,7 @@ impl VmProjectRuntime {
             motion_stats: MotionStats::default(),
             local_shadows: Vec::new(),
             timers: std::collections::BTreeMap::new(),
+            cinema_tasks: std::collections::BTreeMap::new(),
             timer_fire_queue: std::collections::VecDeque::new(),
             timers_enabled: false,
             timer_fires: 0,
@@ -901,6 +913,7 @@ impl VmProjectRuntime {
             motion_stats: MotionStats::default(),
             local_shadows: Vec::new(),
             timers: std::collections::BTreeMap::new(),
+            cinema_tasks: std::collections::BTreeMap::new(),
             timer_fire_queue: std::collections::VecDeque::new(),
             timers_enabled: false,
             timer_fires: 0,
@@ -982,6 +995,7 @@ impl VmProjectRuntime {
             motion_stats: self.motion_stats,
             local_shadows: self.local_shadows.clone(),
             timers: self.timers.clone(),
+            cinema_tasks: self.cinema_tasks.clone(),
             timer_fire_queue: self.timer_fire_queue.clone(),
             timers_enabled: self.timers_enabled,
             timer_fires: self.timer_fires,
@@ -1126,6 +1140,7 @@ impl VmProjectRuntime {
         self.sender_restore = snapshot.sender_restore;
         self.resume_waits = snapshot.resume_waits;
         self.motion_tasks = snapshot.motion_tasks;
+        self.cinema_tasks = snapshot.cinema_tasks;
         self.pending_wait = snapshot.pending_wait;
         self.pending_flip = snapshot.pending_flip;
         self.resume_flips = snapshot.resume_flips;
@@ -1334,6 +1349,74 @@ impl VmProjectRuntime {
         }
 
         self.schedule_timers();
+        self.advance_cinemas(dt_ms);
+        self.eval_context.tick_gauges(dt_ms);
+    }
+
+    /// 当前帧号；-1 = 不是动画或长度未知，-2 = 对象已不存在。
+    pub fn cinema_position(&self, name: &[u8]) -> i64 {
+        if !self.eval_context.object_exists(name) {
+            return -2;
+        }
+        self.cinema_tasks
+            .get(name)
+            .map_or(-1, |t| (t.elapsed_ms * 60 / 1000) as i64)
+    }
+
+    fn advance_cinemas(&mut self, dt_ms: u64) {
+        let objects = self.eval_context.objects_with_source();
+        self.cinema_tasks
+            .retain(|name, _| self.eval_context.object_exists(name));
+        for (name, source) in objects {
+            let Some(frames) = crate::memory_db::get_cinema_length(&source) else {
+                continue;
+            };
+            let flag = |p: u8| {
+                self.eval_context
+                    .get_object_property_explicit(&name, p)
+                    .map(EvalValue::truthy)
+            };
+            // PR_PAUSED=27、PR_PLAYING=138、PR_REPEAT=29、PR_AUTOSCRAP=71。
+            let (paused, playing, repeat) = (flag(27), flag(138), flag(29) == Some(true));
+            let auto_scrap = flag(71) == Some(true);
+            let task = self.cinema_tasks.entry(name.clone()).or_default();
+            if task.source != source {
+                *task = CinemaTask {
+                    source,
+                    ..CinemaTask::default()
+                };
+            }
+            if task.done || paused == Some(true) || playing == Some(false) {
+                continue;
+            }
+            task.elapsed_ms = task.elapsed_ms.saturating_add(dt_ms);
+            let length_ms = frames * 1000 / 60;
+            if task.elapsed_ms < length_ms {
+                continue;
+            }
+            if repeat && length_ms > 0 {
+                task.elapsed_ms %= length_ms;
+                continue;
+            }
+            task.done = true;
+            self.eval_context
+                .set_object_property(&name, 138, EvalValue::Bool(false));
+            // 没有播完回调(43)就当场删除：脚本常用 Wait Exists(名) 等它消失，
+            // 而事件派发可能正被 StopEvent 或外层回调挡着。
+            let has_handler = self
+                .eval_context
+                .get_object_property_explicit(&name, 43)
+                .is_some_and(EvalValue::truthy);
+            if has_handler {
+                self.timer_fire_queue.push_back(TimerFire {
+                    name,
+                    property: 43,
+                    auto_scrap,
+                });
+            } else if auto_scrap {
+                self.eval_context.delete_object(&name);
+            }
+        }
     }
 
     /// 暂停/恢复一个运动任务（按任务名）。返回任务是否存在。
@@ -1478,6 +1561,7 @@ impl VmProjectRuntime {
                     if !self.timer_fire_queue.iter().any(|f| f.name == name) {
                         self.timer_fire_queue.push_back(TimerFire {
                             name: name.clone(),
+                            property: TIMER_PR_ONNOTIFY,
                             auto_scrap,
                         });
                         fired = 1;
@@ -1488,6 +1572,7 @@ impl VmProjectRuntime {
                 state.armed_at_ms = state.armed_at_ms.saturating_add(delay);
                 self.timer_fire_queue.push_back(TimerFire {
                     name: name.clone(),
+                    property: TIMER_PR_ONNOTIFY,
                     auto_scrap,
                 });
                 fired += 1;
@@ -1612,7 +1697,7 @@ impl VmProjectRuntime {
         }
         let was_waiting = self.status == ProjectVmStatus::Waiting;
         let previous_sender = self.eval_context.get(b"@Sender").cloned();
-        match self.emit_event(&fire.name, TIMER_PR_ONNOTIFY, Vec::new()) {
+        match self.emit_event(&fire.name, fire.property, Vec::new()) {
             Ok(true) => {
                 if was_waiting {
                     self.suspended_wait = self.pending_wait.take();
@@ -2543,7 +2628,17 @@ impl VmProjectRuntime {
                 .ok_or_else(|| "component array ended unexpectedly".to_string())?;
 
             if property_id != 0 {
-                pending.push((property_id, parser.clone()));
+                if property_id == 2 {
+                    self.cinema_tasks.remove(&object_name); // 重新创建：从头播放
+                    self.eval_context.reset_gauge(&object_name);
+                }
+                // 空参数 = 脚本没填。PARENT(1) 与 PRIORITY(12) 仍走原路径（挂当前屏 / 0）。
+                if parser.entries.is_empty() && !matches!(property_id, 1 | 12) {
+                    // 同名重建时顺带清掉旧值。
+                    self.eval_context.remove_object_property(&object_name, property_id);
+                } else {
+                    pending.push((property_id, parser.clone()));
+                }
             }
 
             component_index += 1;
@@ -6095,6 +6190,42 @@ mod tests {
         assert!(matches!(rt.step(), ProjectStepOutcome::Waiting { .. }));
         rt.eval_context_mut().delete_object(b"x");
         assert!(matches!(rt.step(), ProjectStepOutcome::Executed { .. }));
+    }
+
+    #[test]
+    fn cinema_runs_in_vm_and_queues_play_end() {
+        let mut rt = make_variable_runtime(vec![make_exit(1, 11)]);
+        crate::memory_db::set_cinema_length(b"fx.lcm", 60);
+        rt.eval_context.register_object_with_kind(b"fx".to_vec(), 9);
+        rt.eval_context
+            .set_object_property(b"fx", 2, EvalValue::String(b"fx.lcm".to_vec()));
+        rt.eval_context
+            .set_object_property(b"fx", 43, EvalValue::String(b"x.lsc".to_vec()));
+        rt.advance_time(500);
+        assert_eq!(rt.cinema_position(b"fx"), 30);
+        assert!(rt.timer_fire_queue.is_empty());
+        rt.advance_time(500);
+        rt.advance_time(500);
+        assert_eq!(rt.timer_fire_queue.len(), 1, "只触发一次");
+        assert_eq!(rt.timer_fire_queue[0].property, 43);
+        assert_eq!(rt.cinema_position(b"none"), -2);
+    }
+
+    #[test]
+    fn autoscrap_cinema_is_removed_even_inside_an_event_callback() {
+        let mut rt = make_variable_runtime(vec![make_exit(1, 11)]);
+        crate::memory_db::set_cinema_length(b"move.lcm", 30);
+        rt.set_timers_enabled(true);
+        rt.active_timer_depth = 1; // 正在某个回调里，派发被挡住
+        rt.eval_context.register_object_with_kind(b"mv".to_vec(), 9);
+        rt.eval_context
+            .set_object_property(b"mv", 2, EvalValue::String(b"move.lcm".to_vec()));
+        rt.eval_context
+            .set_object_property(b"mv", 71, EvalValue::Int(1));
+        rt.advance_time(499);
+        assert!(rt.eval_context.object_exists(b"mv"));
+        rt.advance_time(1);
+        assert!(!rt.eval_context.object_exists(b"mv"));
     }
 
     #[test]

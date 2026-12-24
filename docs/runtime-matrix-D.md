@@ -33,12 +33,12 @@
 | 阶段 | CrySirror `Machine::step`（vm.rs:1404 / run:2078） | 你的 `step()`（vm_project.rs:3099） | 状态 | 工作项 |
 |---|---|---|---|---|
 | 时间 | `step(now,input,budget)`：dt=now−上次；首帧记录 start | `advance_time(dt)` 虚拟时钟 | ✅ 基础已有 | - |
-| 组件更新 | 每帧 `update_components()`（Fire 40ms 步进、Particle、Wave、Motion、Gauge、Mes 逐字、Flip 计时…） | `advance_time()` 推进 PropMotion 任务并 `schedule_timers()`；其余组件无每帧更新 | 🟡 | W-02 W-06 W-10 |
+| 组件更新 | 每帧 `update_components()` | `advance_time()` 推进 PropMotion、Timer、Cinema 时间线、量表动画；Fire/Particle/Wave/Mes 逐字仍无 | 🟡 | W-02 W-06 W-10 |
 | 鼠标事件 | 每帧 `mouse_events()`（hover/capture、命中测试，生成事件入队） | VM 内无；点击在 JS/wasm_api 层合成 | 🔴 | W-05 |
 | 事件派发 | `dispatch_event()`：顶帧有 Wait 时仅当 `!stop` 才允许；否则仅当栈内无事件帧；每次只压入 1 个事件帧，`@Sender` 设为发送者；发送者已被释放仍执行 | `dispatch_due_timer`（仅 timer）+ `emit_event` + `resume_waits/sender_restore/scrap_on_return` 三个恢复栈 | 🟡 机制类似但只覆盖 timer | W-05 |
 | 挂起的 Wait/Flip/Text/Time | `Pending` 四种，`tick_pending()`：Wait 每个 VM tick 重算 Calc；Flip 按 dt 计时并在完成时切屏；Text 等播放完；Time 等到 until | `PendingWait` + `PendingFlip`；Wait/Flip 可被事件回调暂挂并在返回后恢复 | 🟡 | W-03/W-04 已实现状态机，待 Termux 编译及真实轨迹验收；Text/Time 仍缺 | W-03 W-04 W-07 |
 | 空栈 | 栈空但仍有对象 → 返回 `Yield::Frame`（章已返回但回调仍需更新/输入）；否则 Halt | 当前页无指令即 `Halted`；`wasm_api` 对 Halted/HaltedByExit 结束运行 | ❓ 若有“章返回后靠回调运行”的游戏会被判结束，需用语料验证 | W-05 |
-| 退出 | `closing`：Terminate/关闭窗口 → 清栈清事件 → 运行 exit 页 → Halt | 无 | 🔴 | W-08 |
+| 退出 | `closing`：Terminate/关闭窗口 → 清栈清事件 → 运行 exit 页 → Halt | 已实现，见第 12、15 节 | 🟡 | W-08 |
 | 预算 | 每帧最多 budget 条命令，耗尽 `Yield::Budget`；`mute` 命令跳过 | `run_steps(max_steps)` | ✅ 近似 | - |
 | 宿主挂起 | `AwaitHost` 错误→日志回放（journal）后重试，同一命令不重复副作用 | `pending_save_screen/file_dialog` 请求 + Calc 恢复 | ✅ 已有（单测覆盖） | - |
 
@@ -93,7 +93,7 @@
 | 0x2A | Sound | create | 注册对象 | 🟡 | 音频播放位置/结束（Platform::sound_*） | D | W-11 |
 | 0x2B | EditNew | create | 注册对象 | 🟡 | IME/输入框在宿主 | D | W-06 |
 | 0x2C | MemoNew | create | 注册对象 | 🟡 |  | D | W-06 |
-| 0x2D | Terminate | vm.rs:2406；0x19DBA8 投递 WM_CLOSE；退出章 0x1964B8→0x195054 | 空操作 | ⬜ | closing 状态与 exit chart 缺失 | A | W-08 |
+| 0x2D | Terminate | vm.rs:2406；0x19DBA8；退出章 0x1964B8→0x195054 | `execute_terminate`，见第 12、15 节 | 🟡 | 退出后 status 变量持久化未核对 | A | W-08 |
 | 0x2E | DoEvent | vm.rs:2315 | 空操作（wasm_api 有 2 处提及） | ⬜ | “让事件运行”语义需核对 | D | W-05 |
 | 0x2F | ClrRead | vm.rs:2425；已读追踪 0x136d44/0x137fxx | 空操作 | ⬜ | 已读标记模型缺失 | A | W-09 |
 | 0x30 | MapImgNew | create | 注册对象 | 🟡 |  | D | W-06 |
@@ -153,8 +153,6 @@
 | 编号 | 优先级 | 内容 | 依赖 | 验收 |
 |---|---|---|---|---|
 | W-01 | P0 | **可重放 Trace**：统一 JSON Lines（帧号、虚拟时间、PC、调用栈深度、pending 类型、事件队列、对象摘要、变量哈希）；输入轨迹文件（时间+鼠标/键盘/选择）；同一输入重放两次逐行一致 | 无 | 两次重放一致；CrySirror 参考轨迹可对比（见 W-12） |
-
-**W-01 实施记录（待 Termux 编译/运行验收）**：已加入 opt-in `RuntimeTraceFrame`、VM 单步 JSONL、WASM 宿主输入 JSONL，以及 `tests/w01_trace_replay.rs` 的双次重放比较；具体 schema 与已知限制见 `docs/W01_TRACE.md`。当前只记录语义鼠标动作（对话推进/按钮点击），坐标命中仍归 W-05。Trace 已包含 primary/back、Flip/Wait 活动与回调暂挂状态。
 | W-02 | P0 | **PropMotion 对齐核对**（任务模型已有）：取整方式、time==0 且 paused、同名碰撞策略、MoveType 1/2 的原版证据（TLivePropMotion 反汇编，W-16）、完成通知；把推断项标 E 并找 A/B 级依据 | W-01 W-16 | 中间帧与完成时机的单测；真实语料 417 处不回归 |
 | W-03 | P0 | **Wait 全语义**：每个 VM tick 重算 Calc、正 Time 跳过首 tick、StopEvent 控制事件放行 | W-01 | 新增非菜单 Calc/Time=0/负值/首 tick/Timer 队列/begin 立即 tick 测试；容器内全量 `cargo test --release`：463 通过 / 0 失败 |
 | W-04 | P0 | **Flip 与 primary/back 屏**：Pending::Flip、finish_flip（来屏变 primary、Delete 释放非 cabinet）、cabinet 语义；先做时间/状态，不做像素 | W-01 W-03 | Act0/Act1、时长/零 wipe、Delete/cabinet、StopEvent 与回调期间继续计时测试；待 Termux 全量回归 |
@@ -170,6 +168,8 @@
 | W-14 | P1 | **控制流图工具**：从全部 LSB 自动生成页面/Call/Jump/Label/If/菜单回调图，输出“未覆盖命令×组件”的清单 | 无 | 生成图并标出尚未执行过的节点 |
 | W-15 | P2 | **代表性游戏回归集**：文字冒险/地图移动/多分支/复杂 UI/动画转场/存档读档/特殊控件各 1–2 款，保存输入轨迹和参考 trace | W-01 W-12 | 长期回归 |
 | W-16 | 调研 | **原版解释器逆向笔记**：沿 `TCommand` 派生类、`createTcomFromType`、`TLiveParser`、`TComTextIns`、`TpWd` 补齐 A 级证据；官方 LiveMaker 1/2/3 程序和示例工程做基准 | 无 | 每个结论写入第 3–6 节并标 A |
+
+**W-01 实施记录（待 Termux 编译/运行验收）**：已加入 opt-in `RuntimeTraceFrame`、VM 单步 JSONL、WASM 宿主输入 JSONL，以及 `tests/w01_trace_replay.rs` 的双次重放比较；具体 schema 与已知限制见 `docs/W01_TRACE.md`。当前只记录语义鼠标动作（对话推进/按钮点击），坐标命中仍归 W-05。Trace 已包含 primary/back、Flip/Wait 活动与回调暂挂状态。
 
 ## 8. 比较四类证据（对照报告格式）
 
@@ -233,7 +233,7 @@
 - `LmVm::right_click(target)`：置 `@RClick` 一帧（`step_session` 结束时清回假），并向 `target` 派发 `ONRBTNDOWN`（本项目属性号 38）。
 - 属性号对照（脚本 `SetProp` 实证）：38=`ONRBTNDOWN`、73=`RCLICKSCRAP`、144=`ONKEYDOWN`，即本项目编号 = CrySirror 枚举值 − 1。
 - `tests/l4_right_click.rs`：オプション（右键菜单对象）与 シーン回想（右键读 `@RClick`）都能回到标题菜单。
-- 仍缺（W-05）：`ONKEYDOWN`/ESC 派发、`RCLICKSCRAP` 菜单右键自动关闭、指针命中测试、统一事件队列；`index.html` 尚未把浏览器右键接到 `right_click`。
+- 仍缺（W-05）：`ONKEYDOWN`/ESC 派发、`RCLICKSCRAP` 菜单右键自动关闭、指针命中测试、统一事件队列；`index.html` 已接 `right_click`（见第 14 节）。
 
 ## 14. 右键销毁菜单 RCLICKSCRAP（2026-12-21）
 
@@ -247,4 +247,8 @@
 - 实测 `live.lpb`：`init=ノベルシステム\START.lsb`，`exit=ノベルシステム\■終了時.lsb`（页内一条 Calc：`ステータスフルスクリーン = @FullScr`）。
 - `Terminate`：清帧/定时器队列 → 跑退出页 → 停机；退出图内不派发事件，图内再 `Terminate` 直接结束（CrySirror `vm.rs:2082-2100`，A 级）。
 - 退出页由宿主 `set_exit_page` 配置（须在 `start_session` 前），VM 不写死游戏页名；`index.html` 按本游戏清单传入。
-- 仍缺：从 `.lpb` 自动读取 `exit_lsb`；退出后 status 变量持久化到磁盘的行为未核对。
+- `tools/prepare.py` 已从 `.lpb` 读取启动页与退出页。仍缺：退出后 status 变量持久化到磁盘的行为未核对。
+
+## 16. 宿主合成层（2026-12）
+第 9 节所说“未审查 JS/渲染层”已部分补上，逐条状态见 `docs/host-compose-matrix.md`。
+
